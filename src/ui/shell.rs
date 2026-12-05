@@ -621,7 +621,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     let p = app.page.clone();
     let logged_in = app.logged_in;
     let settings_open = app.settings_open;
-    let nav = |ui: &mut Ui, glyph: char, label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
+    let nav = |ui: &mut Ui, glyph: NavIcon, label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
         // Settings open over the page, the page's row isn't the one you're on.
         let selected = selected && (page == Page::Settings || !settings_open);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), nav_h), Sense::click());
@@ -639,7 +639,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let under_cut = under.as_ref().is_some_and(|g| widgets::is_elided(g, label));
         let full = ((collapsed && !item.rail_labels) || under_cut || (t < 0.01 && widgets::is_elided(&text, label))).then_some(label);
         // Clicking the page you're on reloads it; say so where that loads anything.
-        let refresh = (page == p && (matches!(page, Page::Home | Page::Explore) || (logged_in && matches!(page, Page::Library(_))))).then(|| crate::tr!("nav-refresh-shortcut"));
+        let refresh = (page == p && (matches!(page, Page::Home | Page::Explore | Page::Charts) || (logged_in && matches!(page, Page::Library(_))))).then(|| crate::tr!("nav-refresh-shortcut"));
         let tip = match (full, refresh) {
             (Some(l), Some(r)) => Some(format!("{l}\n{r}")),
             (Some(s), None) | (None, Some(s)) => Some(s.to_owned()),
@@ -663,7 +663,11 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let icon_fg = theme::with_alpha(icon_fg, lerp(idle..=1.0, (h + s).min(1.0)));
         let slid = item.slide * h;
         let icon_y = if under.is_some() { rect.center().y - 9.0 } else { rect.center().y };
-        icon_at(ui, pos2(if under.is_some() { rect.center().x } else { x0 + icon_x + slid }, icon_y), glyph, 19.0, icon_fg);
+        let icon_pos = pos2(if under.is_some() { rect.center().x } else { x0 + icon_x + slid }, icon_y);
+        match glyph {
+            NavIcon::Font(glyph) => icon_at(ui, icon_pos, glyph, 19.0, icon_fg),
+            NavIcon::Path(d) => super::vector::lucide(ui, d, icon_pos, 19.0, icon_fg),
+        }
         if let Some(g) = under {
             ui.painter().galley(pos2(rect.center().x, rect.center().y + 14.0) - g.size() / 2.0, g, icon_fg);
         }
@@ -681,14 +685,16 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             *go_to = Some(page);
         }
     };
-    nav(ui, icon::HOUSE, crate::tr!("settings-home"), Page::Home, p == Page::Home, &mut go_to);
-    nav(ui, icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), &mut go_to);
-    nav(ui, icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(_)), &mut go_to);
+    nav(ui, NavIcon::Font(icon::HOUSE), crate::tr!("settings-home"), Page::Home, p == Page::Home, &mut go_to);
+    nav(ui, NavIcon::Font(icon::COMPASS), crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), &mut go_to);
+    nav(ui, NavIcon::Font(icon::LIBRARY), crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(t) if t != LibTab::History), &mut go_to);
+    nav(ui, NavIcon::Font(icon::HISTORY), crate::tr!("nav-history"), Page::Library(LibTab::History), p == Page::Library(LibTab::History), &mut go_to);
+    nav(ui, NavIcon::Path(TRENDING_UP), crate::tr!("nav-charts"), Page::Charts, p == Page::Charts, &mut go_to);
     let jam_label = match app.jam.member_count() {
         n if app.jam.active() && n > 0 => crate::tr!("jam-listening-count", count = n),
         _ => crate::tr!("nav-listen-together").to_owned(),
     };
-    nav(ui, icon::USERS, &jam_label, Page::Jam, p == Page::Jam, &mut go_to);
+    nav(ui, NavIcon::Font(icon::USERS), &jam_label, Page::Jam, p == Page::Jam, &mut go_to);
 
     ui.add_space(14.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -733,7 +739,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     }
                 } else {
                     ui.multiply_opacity(2.0 * t - 1.0);
-                    nav(ui, icon::CIRCLE_USER, crate::tr!("nav-sign-in"), Page::Settings, false, &mut go_to);
+                    nav(ui, NavIcon::Font(icon::CIRCLE_USER), crate::tr!("nav-sign-in"), Page::Settings, false, &mut go_to);
                     if go_to.is_some() {
                         app.settings_tab = super::pages::SettingsTab::Account;
                         app.settings_page = true;
@@ -869,7 +875,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     });
     let mut restart = false;
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        nav(ui, icon::SETTINGS, crate::tr!("settings-title"), Page::Settings, app.settings_open, &mut go_to);
+        nav(ui, NavIcon::Font(icon::SETTINGS), crate::tr!("settings-title"), Page::Settings, app.settings_open, &mut go_to);
         if transferring {
             super::transfer::sidebar_card(app, ui, collapsed, a, icon_x);
         }
@@ -1004,6 +1010,16 @@ pub fn sidebar_resize_handle(app: &mut App, ctx: &egui::Context, drawn: Rect) {
         }
     });
 }
+
+/// A sidebar entry's icon: from the icon font, or a Lucide path the font's subset lacks.
+#[derive(Clone, Copy)]
+enum NavIcon {
+    Font(char),
+    Path(&'static str),
+}
+
+/// Lucide's trending-up (ISC), for Charts.
+const TRENDING_UP: &str = "M16 7h6v6M22 7l-8.5 8.5-5-5L2 17";
 
 // ------------------------------------------------------------------ top bar
 

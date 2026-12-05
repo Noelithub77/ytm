@@ -51,6 +51,7 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         match &page {
             Page::Home => home(app, ui, now),
             Page::Explore => explore(app, ui, now),
+            Page::Charts => charts(app, ui, now),
             Page::Mood(p) => mood(app, ui, p, now),
             Page::Search(q) => search(app, ui, q, now),
             Page::Album(id) | Page::Playlist(id) => collection(app, ui, id, now),
@@ -476,6 +477,7 @@ fn selectable<'a>(app: &'a App, page: &Page) -> Option<(&'a [Track], bool)> {
         Page::Library(LibTab::Songs) => app.opened(super::LIKED_MUSIC).map(|o| (o.c.tracks.as_slice(), false)),
         Page::Library(LibTab::Saved) => app.opened(super::LIBRARY_SONGS).map(|o| (o.c.tracks.as_slice(), false)),
         Page::Library(LibTab::History) => app.history.as_deref().map(|h| (h, false)),
+        Page::Charts => app.charts.as_ref().map(|c| (c.top.as_slice(), false)),
         Page::Library(LibTab::Uploads) => app.uploads.as_deref().map(|u| (u, false)),
         Page::Library(LibTab::Downloads) => app.downloads.as_deref().map(|d| (d, false)),
         _ => None,
@@ -646,6 +648,29 @@ fn cards_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, id:
             arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, is_liked, None, acts));
         }
     });
+}
+
+// ------------------------------------------------------------------ charts
+
+/// The global charts: their shelves (video charts, top artists), then any top songs as a
+/// numbered list.
+fn charts(app: &mut App, ui: &mut Ui, now: f64) {
+    page_title(ui, crate::tr!("nav-charts"));
+    ui.add_space(12.0);
+    if app.charts.is_none() {
+        placeholder(app, ui, now, 1, 48.0);
+        return;
+    }
+    let rows = Rows::new(app, now);
+    let Some(c) = &app.charts else { return };
+    for (i, (title, cards)) in c.shelves.iter().enumerate() {
+        card_row(ui, &format!("charts-{i}"), title, cards, &mut app.actions);
+    }
+    if !c.top.is_empty() {
+        shelf_header(ui, crate::tr!("nav-top-songs"), None, None, None);
+        ui.add_space(8.0);
+        list(ui, &rows, &app.liked, &c.top, true, |i, _| Some(i + 1), ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable: false, page: &app.page, own: false }, &mut app.actions);
+    }
 }
 
 // ------------------------------------------------------------------ explore
@@ -1648,12 +1673,23 @@ fn more_link(ui: &mut Ui, label: &str) -> bool {
 // ------------------------------------------------------------------ library
 
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
-    page_title(ui, tr!("nav-library"));
+    // History has its own sidebar entry, so it's a page of its own: no Library tabs.
+    if tab == LibTab::History {
+        page_title(ui, tr!("nav-history"));
+    } else {
+        page_title(ui, tr!("nav-library"));
+        ui.add_space(12.0);
+        library_tabs(app, ui, tab);
+    }
     ui.add_space(12.0);
+    library_body(app, ui, tab, now);
+}
+
+fn library_tabs(app: &mut App, ui: &mut Ui, tab: LibTab) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let podcasts = app.show_podcasts;
-        for t in LibTab::ALL.into_iter().filter(|t| podcasts || *t != LibTab::Podcasts) {
+        for t in LibTab::ALL.into_iter().filter(|t| *t != LibTab::History && (podcasts || *t != LibTab::Podcasts)) {
             if chip(ui, t.label(), tab == t).clicked() {
                 // Tabs swap in place (no history entry); the current one refreshes.
                 if tab == t {
@@ -1665,7 +1701,9 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             }
         }
     });
-    ui.add_space(12.0);
+}
+
+fn library_body(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     // Downloads are on this computer; the rest is the account's.
     if !app.logged_in && tab != LibTab::Downloads {
         ui.add_space(10.0);

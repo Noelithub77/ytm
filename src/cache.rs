@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 const DIRS: &[&str] = &[
     // Covers and thumbnails, kept so the next launch shows them at once.
     "thumbs",
+    // History and the global Charts, shown at launch (`ui::page_store`).
+    "pages",
     // Romanized and translated lyrics.
     "translations",
     // Lyrics fetched for songs, kept so a replay or restart doesn't ask again.

@@ -82,6 +82,8 @@ pub enum Cmd {
     Shuffle,
     /// `None` cycles off, then all, then one.
     Repeat(Option<RepeatMode>),
+    /// To this many seconds into the song (the now-playing bridge's lyric lines).
+    Seek(f32),
 }
 
 pub struct Remote {
@@ -303,7 +305,7 @@ fn preview(text: &str) -> String {
 }
 
 /// `None` for a frame that isn't a command. The connection stays up.
-fn parse_cmd(text: &str) -> Option<Cmd> {
+pub(crate) fn parse_cmd(text: &str) -> Option<Cmd> {
     let v: Value = serde_json::from_str(text).ok()?;
     let cmd = v.get("cmd")?.as_str()?;
     let value = v.get("value");
@@ -325,6 +327,13 @@ fn parse_cmd(text: &str) -> Option<Cmd> {
             Some(v) => Some(v.as_bool()?),
         }),
         "shuffle" => Cmd::Shuffle,
+        "seek" => {
+            let n = value?.as_f64()?;
+            if !n.is_finite() || n < 0.0 {
+                return None;
+            }
+            Cmd::Seek(n as f32)
+        }
         "repeat" => Cmd::Repeat(match value {
             None => None,
             Some(v) => Some(match v.as_str()? {
@@ -376,6 +385,9 @@ mod tests {
             r#"{"cmd":"like","value":"yes"}"#,
             r#"{"cmd":"set_volume"}"#,
             r#"{"cmd":"repeat","value":"two"}"#,
+            r#"{"cmd":"seek"}"#,
+            r#"{"cmd":"seek","value":-1}"#,
+            r#"{"cmd":"seek","value":"10"}"#,
         ] {
             assert_eq!(parse_cmd(bad), None, "{bad}");
         }

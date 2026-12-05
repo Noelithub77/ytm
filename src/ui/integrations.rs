@@ -174,8 +174,17 @@ impl App {
             let wake = ctx.clone();
             self.remote.start(move || wake.request_repaint());
         }
+        self.remote.publish(self.remote_snapshot());
+        // The window may be hidden, and nothing else would move the position along.
+        if self.playing() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    /// What's playing, as the remote and the now-playing bridge send it.
+    fn remote_snapshot(&self) -> crate::remote::Snapshot {
         let track = self.playing_track();
-        self.remote.publish(crate::remote::Snapshot {
+        crate::remote::Snapshot {
             title: track.map(|t| t.title.clone()).unwrap_or_default(),
             artist: track.map(|t| t.artist_line()).unwrap_or_default(),
             album: track.and_then(|t| t.album.as_ref().map(|a| a.name.clone())),
@@ -191,11 +200,47 @@ impl App {
             volume: (self.audio.volume() * 100.0).round() / 100.0,
             position: self.audio.status.position().as_secs(),
             duration: self.audio.status.duration().map(|d| d.as_secs()).unwrap_or(0),
-        });
+        }
+    }
+
+    /// Keep the now-playing widget's socket open and up to date: the state every frame
+    /// (sent only when it changes), the lyrics only when the song or its source changes.
+    #[cfg(unix)]
+    pub(super) fn sync_bridge(&mut self, ctx: &egui::Context) {
+        use crate::bridge::{LyricLine, Lyrics, LyricsStatus, State};
+        if !self.bridge.is_running() {
+            let wake = ctx.clone();
+            self.bridge.start(move || wake.request_repaint());
+        }
+        let video_id = self.playing_track().map(|t| t.id.clone()).unwrap_or_default();
+        self.bridge.publish_state(&State { video_id: video_id.clone(), snap: self.remote_snapshot() });
         // The window may be hidden, and nothing else would move the position along.
         if self.playing() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+        // `None` while this song's lyrics are on their way.
+        let choice = self.lyrics.as_ref().filter(|(id, _)| *id == video_id).map(|_| self.lyric_choice());
+        let key = match choice {
+            _ if video_id.is_empty() => String::new(),
+            None => format!("{video_id}\u{1f}loading"),
+            Some(None) => format!("{video_id}\u{1f}none"),
+            Some(Some(l)) => format!("{video_id}\u{1f}{}\u{1f}{}", l.provider.key(), l.lines.len()),
+        };
+        if !self.bridge.lyrics_stale(&key) {
+            return;
+        }
+        let (status, source, lines) = match choice {
+            _ if video_id.is_empty() => (LyricsStatus::None, String::new(), Vec::new()),
+            None => (LyricsStatus::Loading, String::new(), Vec::new()),
+            Some(None) => (LyricsStatus::None, String::new(), Vec::new()),
+            Some(Some(l)) => {
+                let synced = l.sync != crate::lyrics::Sync::None;
+                let lines = l.lines.iter().map(|x| LyricLine { time: if synced { f64::from(x.start) / 1000.0 } else { -1.0 }, text: x.text.clone() }).collect();
+                (if synced { LyricsStatus::Synced } else { LyricsStatus::Plain }, l.provider.key().to_owned(), lines)
+            }
+        };
+        let lyrics = Lyrics { video_id, status, source, lines };
+        self.bridge.publish_lyrics(key, &lyrics);
     }
 
     /// Tell Last.fm and ListenBrainz what's playing, and scrobble it once it has played

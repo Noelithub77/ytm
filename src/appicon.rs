@@ -127,9 +127,14 @@ fn ico_entries(ico: &'static [u8]) -> Vec<(u32, &'static [u8])> {
         .collect()
 }
 
+/// The icon until another is picked: this fork opens as YouTube Music's own.
+const DEFAULT: &str = "official";
+
 pub fn load(data_dir: &Path) -> &'static str {
-    let id = std::fs::read_to_string(data_dir.join("app_icon")).unwrap_or_default();
-    get(id.trim()).id
+    match std::fs::read_to_string(data_dir.join("app_icon")) {
+        Ok(id) => get(id.trim()).id,
+        Err(_) => get(DEFAULT).id,
+    }
 }
 
 pub fn save(data_dir: &Path, id: &str) {

@@ -50,6 +50,8 @@ mod opus;
 mod preset;
 mod recognize;
 mod remote;
+#[cfg(unix)]
+mod bridge;
 mod shader;
 mod sponsorblock;
 mod stream;

@@ -28,6 +28,7 @@ mod presence;
 mod nowplaying;
 mod offline_playlists;
 mod pace;
+mod page_store;
 mod pages;
 mod palette;
 mod playback;
@@ -83,6 +84,8 @@ pub enum Page {
     /// A Moods & genres category, by its browse params.
     Mood(String),
     Library(LibTab),
+    /// The global charts, from the sidebar or Alt+G.
+    Charts,
     Search(String),
     Album(String),
     Playlist(String),
@@ -147,9 +150,10 @@ pub use mini::{init_pill, set_hwnd as set_mini_hwnd};
 
 /// Settings › General › Window › Open on: the pages the app can start on, as saved and
 /// as listed.
-pub(super) const START_PAGES: [(&str, Page); 11] = [
+pub(super) const START_PAGES: [(&str, Page); 12] = [
     ("home", Page::Home),
     ("explore", Page::Explore),
+    ("charts", Page::Charts),
     ("library", Page::Library(LibTab::Playlists)),
     ("songs", Page::Library(LibTab::Saved)),
     ("liked", Page::Library(LibTab::Songs)),
@@ -164,6 +168,9 @@ pub(super) const START_PAGES: [(&str, Page); 11] = [
 fn start_page_label(page: &Page) -> String {
     match page {
         Page::Explore => crate::tr!("nav-explore").to_owned(),
+        Page::Charts => crate::tr!("nav-charts").to_owned(),
+        // A sidebar page of its own, not a Library tab.
+        Page::Library(LibTab::History) => crate::tr!("nav-history").to_owned(),
         Page::Library(tab) => crate::tr!("nav-library-section", tab = tab.label()),
         _ => crate::tr!("settings-home").to_owned(),
     }
@@ -471,6 +478,9 @@ pub struct App {
     artist_pics: HashMap<String, Option<crate::discord::Badge>>,
     /// Local WebSocket for a Stream Deck plugin. Off until Connections enables it.
     remote: crate::remote::Remote,
+    /// The desktop's now-playing widget's link: state and lyrics out, commands in.
+    #[cfg(unix)]
+    bridge: crate::bridge::Bridge,
     remote_enabled: bool,
     /// The Last.fm account scrobbles go to; a sign-in in progress and its outcome.
     lastfm_user: Option<String>,
@@ -594,6 +604,11 @@ pub struct App {
     /// When the library was last requested; the sidebar spinner gives up after a while.
     library_requested: std::time::Instant,
     history: Option<Vec<Track>>,
+    /// When to ask for History again, a while after a song starts, so it lists that song
+    /// by the time it's opened.
+    history_due: Option<f64>,
+    /// The global charts (the Charts page).
+    charts: Option<crate::ytm::Charts>,
     uploads: Option<Vec<Track>>,
     /// Library › Downloads, read from the download index when the tab opens.
     downloads: Option<Vec<Track>>,
@@ -1087,7 +1102,13 @@ impl App {
             }
             backend.request(Req::Account);
             backend.warm_signed_in();
+            backend.request(Req::History { warm: true });
         }
+        // Ahead of a visit, so Alt+G and the sidebar open on this session's charts.
+        backend.request(Req::Charts { warm: true });
+        // Last launch's, shown until those arrive.
+        let saved_history = logged_in.then(|| page_store::load(backend.data_dir(), page_store::HISTORY)).flatten();
+        let saved_charts = page_store::load(backend.data_dir(), page_store::CHARTS);
         let transfer_handle = {
             let b = backend.clone();
             crate::transfer::Transfer::new(backend.data_dir(), Arc::new(move || b.wake()))
@@ -1105,6 +1126,8 @@ impl App {
             discord_prefs: get("discord").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             artist_pics: HashMap::new(),
             remote: crate::remote::Remote::new(),
+            #[cfg(unix)]
+            bridge: crate::bridge::Bridge::new(),
             remote_enabled,
             lastfm_user: crate::lastfm::user(),
             lastfm_busy: Default::default(),
@@ -1168,7 +1191,9 @@ impl App {
             subscriptions: actions::Subscriptions::default(),
             library: None,
             library_requested: std::time::Instant::now(),
-            history: None,
+            history: saved_history,
+            history_due: None,
+            charts: saved_charts,
             uploads: None,
             downloads: None,
             downloads_seen: 0,
@@ -1672,7 +1697,8 @@ impl App {
                 None
             }
             Page::Artist(id) => Some(Req::Artist(id.clone())),
-            Page::Library(LibTab::History) if self.logged_in => Some(Req::History),
+            Page::Charts => Some(Req::Charts { warm: false }),
+            Page::Library(LibTab::History) if self.logged_in => Some(Req::History { warm: false }),
             Page::Library(LibTab::Uploads) if self.logged_in => Some(Req::Uploads),
             Page::Library(LibTab::Songs) => {
                 if self.logged_in {
@@ -1702,6 +1728,7 @@ impl App {
             Page::Mood(p) => self.mood.as_ref().is_some_and(|m| &m.params == p),
             Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
             Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),
+            Page::Charts => self.charts.is_some(),
             Page::Library(LibTab::History) => self.history.is_some(),
             Page::Library(LibTab::Uploads) => self.uploads.is_some(),
             Page::Library(LibTab::Songs) => self.opened(LIKED_MUSIC).is_some(),
@@ -2080,6 +2107,8 @@ impl eframe::App for App {
             self.restore_art();
         }
         self.sync_remote(ctx);
+        #[cfg(unix)]
+        self.sync_bridge(ctx);
         self.sync_tempo();
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);

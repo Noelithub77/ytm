@@ -1477,40 +1477,63 @@ fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
     (tracks, token)
 }
 
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Charts {
     /// Most played songs, when the chart page has a songs shelf.
     pub top: Vec<Track>,
     pub playlists: Vec<Card>,
     /// Channel IDs of the chart's top artists.
     pub artists: Vec<String>,
+    /// Its shelves of playlists and artists, under YouTube's own titles, as the Charts
+    /// page shows them.
+    #[serde(default)]
+    pub shelves: Vec<(String, Vec<Card>)>,
 }
 
 /// Charts for the country in Settings › Song info, or the global ones where YouTube Music
 /// has none for it.
 pub async fn charts(api: &Api) -> anyhow::Result<Charts> {
-    let body = json!({ "browseId": "FEmusic_charts", "params": "sgYPRkVtdXNpY19leHBsb3Jl", "formData": { "selectedValues": [api.locale().gl] } });
+    charts_in(api, api.locale().gl).await
+}
+
+/// The chart page's country code for the whole world (music.youtube.com/charts › Global).
+pub const GLOBAL_CHARTS: &str = "ZZ";
+
+/// Charts for one country code, or [`GLOBAL_CHARTS`].
+pub async fn charts_in(api: &Api, gl: &str) -> anyhow::Result<Charts> {
+    let body = json!({ "browseId": "FEmusic_charts", "params": "sgYPRkVtdXNpY19leHBsb3Jl", "formData": { "selectedValues": [gl] } });
     Ok(parse_charts(&api.call("browse", body, false).await?))
 }
 
 fn parse_charts(v: &Value) -> Charts {
-    let mut c = Charts { top: Vec::new(), playlists: Vec::new(), artists: Vec::new() };
+    let mut c = Charts { top: Vec::new(), playlists: Vec::new(), artists: Vec::new(), shelves: Vec::new() };
     let sections = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
     for s in arr(sections) {
-        for i in arr(&s["musicCarouselShelfRenderer"]["contents"]).iter().filter(|i| !is_video(i)) {
+        let carousel = &s["musicCarouselShelfRenderer"];
+        let mut shelf = Vec::new();
+        for i in arr(&carousel["contents"]).iter().filter(|i| !is_video(i)) {
             if let Some(card) = two_row(&i["musicTwoRowItemRenderer"]) {
                 if matches!(card.target, Target::Playlist(_)) {
+                    shelf.push(card.clone());
                     c.playlists.push(card);
                 }
                 continue;
             }
             let r = &i["musicResponsiveListItemRenderer"];
-            if let Some(Card { target: Target::Artist(id), .. }) = list_card(r) {
-                c.artists.push(id);
+            if let Some(card @ Card { target: Target::Artist(_), .. }) = list_card(r) {
+                if let Target::Artist(id) = &card.target {
+                    c.artists.push(id.clone());
+                }
+                shelf.push(card);
             } else if c.top.len() < 100
                 && let Some(t) = list_item(r)
             {
                 c.top.push(t);
             }
+        }
+        if !shelf.is_empty() {
+            let title = text(&carousel["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]).unwrap_or_default();
+            c.shelves.push((title, shelf));
         }
     }
     c

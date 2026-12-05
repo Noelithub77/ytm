@@ -127,7 +127,11 @@ impl App {
                 }
             }
         }
-        for cmd in self.remote.drain() {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut cmds = self.remote.drain();
+        #[cfg(unix)]
+        cmds.extend(self.bridge.drain());
+        for cmd in cmds {
             self.on_remote(cmd);
         }
         // Playing here (not at a jam host's position): where it's left is noted.
@@ -137,6 +141,10 @@ impl App {
         if self.buffering && self.audio.status.started(self.generation) {
             self.buffering = false;
             self.skip_streak = 0;
+            // YouTube lists a play once its first watch time is in.
+            if self.logged_in {
+                self.history_due = Some(now + HISTORY_AFTER_PLAY);
+            }
             self.prefetch_next();
             // Dev hook: YTM_SEEK=<secs> jumps into the first track once it starts.
             if self.generation == 1 {
@@ -151,6 +159,12 @@ impl App {
                         audio.send(AudioCmd::Seek(Duration::from_secs_f32(s)));
                     });
                 }
+            }
+        }
+        if self.history_due.is_some_and(|d| now >= d) {
+            self.history_due = None;
+            if self.logged_in {
+                self.backend.request(Req::History { warm: true });
             }
         }
         // Sorted playlists load again when it's time, for their new order. One whose load
@@ -206,6 +220,11 @@ impl App {
                     Some(RepeatMode::One) => Repeat::One,
                     None => self.queue.repeat.next(),
                 };
+            }
+            Cmd::Seek(secs) => {
+                if self.current().is_some() {
+                    self.apply(Action::Seek(secs));
+                }
             }
         }
     }
@@ -355,8 +374,19 @@ impl App {
                 self.loading = false;
             }
             Resp::History(h) => {
+                super::page_store::store(self.backend.data_dir(), super::page_store::HISTORY, Some(&h));
                 self.history = Some(h);
-                self.loading = false;
+                // Asked for ahead of a visit too: only its own page stops waiting.
+                if self.page == Page::Library(LibTab::History) {
+                    self.loading = false;
+                }
+            }
+            Resp::Charts(c) => {
+                super::page_store::store(self.backend.data_dir(), super::page_store::CHARTS, Some(&c));
+                self.charts = Some(c);
+                if self.page == Page::Charts {
+                    self.loading = false;
+                }
             }
             Resp::UploadDeleted(t) => {
                 self.uploads = Some(t);
@@ -1113,6 +1143,7 @@ impl App {
         self.sidebar_cache = None;
         self.library = None;
         self.history = None;
+        super::page_store::store::<Vec<Track>>(self.backend.data_dir(), super::page_store::HISTORY, None);
         self.uploads = None;
         self.scoped.clear();
         // Whether it's subscribed is this account's (or channel's) to say.
@@ -1155,6 +1186,10 @@ impl App {
             self.request_library();
             self.request_liked(false);
             self.backend.request(Req::Account);
+            // Its page, if open, asked for it already.
+            if self.page != Page::Library(LibTab::History) {
+                self.backend.request(Req::History { warm: true });
+            }
         }
         self.toast(if v { crate::tr!("status-signed-in") } else { crate::tr!("status-signed-out") });
     }
@@ -1227,6 +1262,10 @@ mod ends_waits_tests {
 
 /// Unplayable songs skipped in a row before playback stops.
 const MAX_SKIPS: u32 = 3;
+
+/// Seconds after a song starts before History is asked for again: its first watch time
+/// has reached YouTube by then.
+const HISTORY_AFTER_PLAY: f64 = 20.0;
 
 /// What a finished download of many songs did. A selection has an empty title.
 fn download_summary(r: &crate::backend::DownloadRun, title: &str) -> String {

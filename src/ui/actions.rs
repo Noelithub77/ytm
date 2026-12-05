@@ -622,6 +622,7 @@ impl App {
             return;
         }
         palette::shortcut(self, ctx);
+        self.page_shortcuts(ctx);
         let typing = ctx.egui_wants_keyboard_input();
         // In a text box, Ctrl+arrows move the cursor by words (and lines) instead; on a
         // focused button or slider they still skip and change the volume.
@@ -742,6 +743,38 @@ impl App {
         }
         if vol_up || vol_down {
             self.nudge_volume(vol_up);
+        }
+    }
+
+    /// Alt+Esc, Alt+H and Alt+G go to Home, History and Charts; Ctrl+Tab and
+    /// Ctrl+Shift+Tab step through those three, round and round. Their keys are taken
+    /// first, so Esc (closing now playing) and Tab (moving the focus) don't act on them too.
+    fn page_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        const TABS: [Page; 3] = [Page::Home, Page::Library(LibTab::History), Page::Charts];
+        // The mini player has no pages to go to.
+        if self.mini.busy() {
+            return;
+        }
+        let at = TABS.iter().position(|p| *p == self.page && !self.settings_open);
+        let to = ctx.input_mut(|i| {
+            // Extra Shift is ignored when matching, so the shifted one goes first.
+            if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+                Some(at.map_or(TABS.len() - 1, |n| (n + TABS.len() - 1) % TABS.len()))
+            } else if i.consume_key(Modifiers::CTRL, Key::Tab) {
+                Some(at.map_or(0, |n| (n + 1) % TABS.len()))
+            } else if i.consume_key(Modifiers::ALT, Key::Escape) {
+                Some(0)
+            } else if i.consume_key(Modifiers::ALT, Key::H) {
+                Some(1)
+            } else if i.consume_key(Modifiers::ALT, Key::G) {
+                Some(2)
+            } else {
+                None
+            }
+        });
+        if let Some(n) = to {
+            self.go(TABS[n].clone());
         }
     }
 
