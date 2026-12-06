@@ -10,13 +10,14 @@ This repository is Noel's personal fork, `Noelithub77/ytm`, of [`grapedjuice/ytm
 
 | Change | Where |
 | --- | --- |
-| History and Charts (global) in the sidebar after Library; History left the Library tabs | `ui/shell.rs` (`nav`), `ui/pages.rs` (`library`, `charts`), `ui/mod.rs` (`Page::Charts`) |
-| Alt+Esc / Alt+H / Alt+G go to Home / History / Charts; Ctrl+Tab and Ctrl+Shift+Tab cycle them | `ui/actions.rs` (`page_shortcuts`) |
+| History and Charts in the sidebar after Library; History left the Library tabs | `ui/shell.rs` (`nav`), `ui/pages.rs` (`library`, `charts`), `ui/mod.rs` (`Page::Charts`) |
+| Charts page: Top 100 Music Videos for the Song info country or the United States (a chevron swaps them) beside the world's, a rule between, each row its rank, move and views. Rank moves come from YouTube Music's chart playlist, views from youtube.com's page of the same playlist | `ytm.rs` (`top_charts`, `chart_moves`, `video_views`), `ytmapi.rs` (`call_youtube`), `ui/pages.rs` (`charts`, `chart_list`) |
+| `.` / H / C go to Home / History / Charts (shown in the open sidebar); Ctrl+Tab and Ctrl+Shift+Tab cycle them; Alt+K and `/` focus search, as Ctrl+F does | `ui/actions.rs` (`page_shortcuts`, `PAGE_KEYS`), `ui/shell.rs` (`nav`, search box) |
 | History and Charts asked for at launch, saved under `pages/` in the data folder, History asked again 20 s after each song starts | `ui/page_store.rs`, `ui/responses.rs`, `backend.rs` (`Req::History`/`Req::Charts` `warm`) |
-| Now-playing bridge: `$XDG_RUNTIME_DIR/ytm-rs.sock`, state and lyrics out, remote commands (plus `seek`) in | `bridge.rs`, `ui/integrations.rs` (`sync_bridge`), `remote.rs` (`Cmd::Seek`) |
+| Now-playing bridge: `$XDG_RUNTIME_DIR/ytm-rs.sock`, state and lyrics out, remote commands (plus `seek`) in; `hearts` in the state counts `like` commands, for the widget's toast | `bridge.rs`, `ui/integrations.rs` (`sync_bridge`), `remote.rs` (`Cmd::Seek`) |
 | YouTube Music's own icon by default | `appicon.rs` (`DEFAULT`) |
 
-The bridge's client is the `noel.shibumi.media` Omarchy shell plugin in `~/dotfiles` (`YtmBridge.qml`): it shows the app's lyrics instead of looking them up. Keep the line format in `bridge.rs`'s module comment in step with it.
+The bridge's client is the `noel.shibumi.media` Omarchy shell plugin in `~/dotfiles` (`YtmBridge.qml`): it shows the app's lyrics instead of looking them up, and a toast when a `like` command (Caps+Shift+W, a `socat` line in `~/.config/hypr/bindings.lua`) turns the heart. Keep the line format in `bridge.rs`'s module comment in step with it.
 
 **Operating it.** `./ops --help` lists the commands. `./ops deploy` builds the `local` profile (release with thin LTO, much quicker than upstream's fat LTO) and installs it over `~/.local/lib/ytm-rs/ytm-rs`, keeping `ytm-rs.previous` (`./ops rollback`); `--restart` restarts a running app. It removes upstream's `install.txt`, which would otherwise let the app replace itself with an upstream release. The app's id stays `ytm-rs` (window class, MPRIS `org.mpris.MediaPlayer2.ytm_rs`, data folder), which Noel's Hyprland bindings use.
 

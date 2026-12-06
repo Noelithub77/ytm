@@ -12,6 +12,10 @@ use super::queue::QueueFill;
 use super::undo::Undo;
 use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, jam, palette, transfer};
 
+/// The single keys for [`App::page_shortcuts`]' pages, in its order (Home, History,
+/// Charts), with how the sidebar shows them.
+pub(super) const PAGE_KEYS: [(egui::Key, &str); 3] = [(egui::Key::Period, "."), (egui::Key::H, "H"), (egui::Key::C, "C")];
+
 impl App {
     pub(super) fn heard_like_action(&self, like: bool) -> Option<Action> {
         Some(Action::LikeHeard { like, video_id: self.playing_id()?.to_owned(), generation: self.generation })
@@ -746,9 +750,9 @@ impl App {
         }
     }
 
-    /// Alt+Esc, Alt+H and Alt+G go to Home, History and Charts; Ctrl+Tab and
-    /// Ctrl+Shift+Tab step through those three, round and round. Their keys are taken
-    /// first, so Esc (closing now playing) and Tab (moving the focus) don't act on them too.
+    /// `.`, H and C go to Home, History and Charts ([`PAGE_KEYS`]), as L opens the lyrics:
+    /// once per press, never while typing. Ctrl+Tab and Ctrl+Shift+Tab step through those
+    /// three, round and round, taken first so Tab doesn't also move the focus.
     fn page_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         const TABS: [Page; 3] = [Page::Home, Page::Library(LibTab::History), Page::Charts];
@@ -757,20 +761,19 @@ impl App {
             return;
         }
         let at = TABS.iter().position(|p| *p == self.page && !self.settings_open);
+        let typing = ctx.egui_wants_keyboard_input();
         let to = ctx.input_mut(|i| {
+            let pressed = |i: &egui::InputState, key: Key| {
+                !typing
+                    && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: which, pressed: true, repeat: false, modifiers, .. } if *which == key && !modifiers.ctrl && !modifiers.alt && !modifiers.command))
+            };
             // Extra Shift is ignored when matching, so the shifted one goes first.
             if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
                 Some(at.map_or(TABS.len() - 1, |n| (n + TABS.len() - 1) % TABS.len()))
             } else if i.consume_key(Modifiers::CTRL, Key::Tab) {
                 Some(at.map_or(0, |n| (n + 1) % TABS.len()))
-            } else if i.consume_key(Modifiers::ALT, Key::Escape) {
-                Some(0)
-            } else if i.consume_key(Modifiers::ALT, Key::H) {
-                Some(1)
-            } else if i.consume_key(Modifiers::ALT, Key::G) {
-                Some(2)
             } else {
-                None
+                PAGE_KEYS.iter().position(|(k, _)| pressed(i, *k))
             }
         });
         if let Some(n) = to {

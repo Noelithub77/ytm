@@ -35,7 +35,7 @@ pub enum Req {
     HomeMore(String),
     MoreQuickPicks(String),
     Explore(Vec<String>),
-    /// The global charts, for the Charts page. `warm`: asked ahead of a visit, so a
+    /// The country's and the world's top 100, for the Charts page. `warm`: asked ahead of a visit, so a
     /// failure stays quiet.
     Charts { warm: bool },
     /// A Moods & genres category, by its browse params.
@@ -532,7 +532,7 @@ pub enum Resp {
     ArtistReleases { id: String, asked: std::time::Instant, shelf: usize, page: Option<ArtistReleasePage> },
     Library(Library),
     History(Vec<Track>),
-    Charts(ytm::Charts),
+    Charts(ytm::TopCharts),
     Uploads(Vec<Track>),
     /// An upload was deleted: the uploads as they are now.
     UploadDeleted(Vec<Track>),
@@ -1523,7 +1523,7 @@ impl Backend {
                     Resp::QuickPicksMore { seed, tracks }
                 }
                 Req::Explore(preferred_artists) => self.explore(&preferred_artists, me).await?,
-                Req::Charts { .. } => Resp::Charts(ytm::charts_in(api, ytm::GLOBAL_CHARTS).await?),
+                Req::Charts { .. } => Resp::Charts(ytm::top_charts(api).await?),
                 Req::Mood(params) => Resp::Mood(ytm::mood(api, &params, me).await?),
                 Req::Search(query) => self.search(query, me).await?,
                 Req::SearchSignedOut(query) => self.search(query, false).await?,

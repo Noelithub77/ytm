@@ -1,4 +1,4 @@
-//! History and the global Charts saved between launches, so their pages and shortcuts show
+//! History and the Charts page saved between launches, so their pages and shortcuts show
 //! at once, before the fresh copies arrive. Like `home.json`, they're only a cache.
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 /// The folder in the data folder, cleared by Settings › Storage (`cache::DIRS`).
 pub const DIR: &str = "pages";
 pub(super) const HISTORY: &str = "history.json";
-pub(super) const CHARTS: &str = "charts.json";
+pub(super) const CHARTS: &str = "top_charts.json";
 
 pub(super) fn load<T: DeserializeOwned>(data_dir: &Path, file: &str) -> Option<T> {
     let bytes = std::fs::read(data_dir.join(DIR).join(file)).ok()?;

@@ -14,7 +14,7 @@ use super::{Action, App, LibTab, Page, Selection};
 use crate::backend::{ArtistReleaseLoad, PlaylistSort, SearchResults, SearchSection, compact};
 use crate::model::{Card, ShelfKind, Target, Track};
 use crate::theme::{self, icon};
-use crate::ytm::Scope;
+use crate::ytm::{ChartMove, Scope, TopChart};
 
 const CARD: f32 = 180.0;
 
@@ -477,7 +477,6 @@ fn selectable<'a>(app: &'a App, page: &Page) -> Option<(&'a [Track], bool)> {
         Page::Library(LibTab::Songs) => app.opened(super::LIKED_MUSIC).map(|o| (o.c.tracks.as_slice(), false)),
         Page::Library(LibTab::Saved) => app.opened(super::LIBRARY_SONGS).map(|o| (o.c.tracks.as_slice(), false)),
         Page::Library(LibTab::History) => app.history.as_deref().map(|h| (h, false)),
-        Page::Charts => app.charts.as_ref().map(|c| (c.top.as_slice(), false)),
         Page::Library(LibTab::Uploads) => app.uploads.as_deref().map(|u| (u, false)),
         Page::Library(LibTab::Downloads) => app.downloads.as_deref().map(|d| (d, false)),
         _ => None,
@@ -652,8 +651,9 @@ fn cards_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, id:
 
 // ------------------------------------------------------------------ charts
 
-/// The global charts: their shelves (video charts, top artists), then any top songs as a
-/// numbered list.
+/// The top 100 music videos: the country's or the United States' (its title's chevron
+/// swaps them) beside the world's, each a numbered list with its moves and views; one
+/// under the other where they don't fit side by side.
 fn charts(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, crate::tr!("nav-charts"));
     ui.add_space(12.0);
@@ -663,14 +663,114 @@ fn charts(app: &mut App, ui: &mut Ui, now: f64) {
     }
     let rows = Rows::new(app, now);
     let Some(c) = &app.charts else { return };
-    for (i, (title, cards)) in c.shelves.iter().enumerate() {
-        card_row(ui, &format!("charts-{i}"), title, cards, &mut app.actions);
+    // The world's comes last; a country without a chart of its own has only that.
+    let Some((global, local)) = c.charts.split_last() else { return };
+    let acts = &mut app.actions;
+    let liked = &app.liked;
+    let pick_id = egui::Id::unique("charts-pick");
+    let mut pick = ui.data_mut(|d| *d.get_persisted_mut_or_default::<usize>(pick_id)).min(local.len().saturating_sub(1));
+    let left = |ui: &mut Ui, pick: &mut usize, acts: &mut Vec<Action>| {
+        if let Some(chart) = local.get(*pick) {
+            let next = local.get((*pick + 1) % local.len()).filter(|_| local.len() > 1);
+            if chart_list(ui, &rows, liked, chart, next, acts) {
+                *pick = (*pick + 1) % local.len();
+            }
+        }
+    };
+    let gap = 48.0;
+    if !local.is_empty() && ui.available_width() >= 900.0 {
+        let top = ui.cursor().top();
+        let w = (ui.available_width() - gap) / 2.0;
+        let x0 = ui.available_rect_before_wrap().left();
+        let x1 = x0 + w + gap;
+        let mut bottom = top;
+        for (x, global_side) in [(x0, false), (x1, true)] {
+            let rect = Rect::from_min_size(pos2(x, top), vec2(w, f32::INFINITY));
+            let mut col = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+            if global_side {
+                chart_list(&mut col, &rows, liked, global, None, acts);
+            } else {
+                left(&mut col, &mut pick, acts);
+            }
+            bottom = bottom.max(col.min_rect().bottom());
+        }
+        // A rule down the middle, from the titles to the end of the longer list.
+        let mid = x0 + w + gap / 2.0;
+        ui.painter().vline(mid, (top + 26.0)..=bottom, egui::Stroke::new(1.0, theme::glass(0.12)));
+        ui.allocate_rect(Rect::from_min_max(pos2(x0, top), pos2(x1 + w, bottom)), Sense::hover());
+    } else {
+        left(ui, &mut pick, acts);
+        chart_list(ui, &rows, liked, global, None, acts);
     }
-    if !c.top.is_empty() {
-        shelf_header(ui, crate::tr!("nav-top-songs"), None, None, None);
+    ui.data_mut(|d| d.insert_persisted(pick_id, pick));
+}
+
+/// "Top India", "Top Global".
+fn chart_name(chart: &TopChart) -> String {
+    let place = if chart.country == crate::ytm::GLOBAL_CHARTS { "Global".to_owned() } else { crate::i18n::country_name(&chart.country) };
+    format!("Top {place}")
+}
+
+/// A chart's title; with `next`, a chevron after it, and a click on either shows that chart
+/// instead (true).
+fn chart_header(ui: &mut Ui, title: &str, next: Option<&TopChart>) -> bool {
+    let Some(next) = next else {
+        shelf_header(ui, title, None, None, None);
+        return false;
+    };
+    let look = &crate::preset::active().app;
+    let text = RichText::new(title).font(theme::weighted(look.heading_weight, look.heading_px)).extra_letter_spacing(look.heading_tracking_em * look.heading_px);
+    let g = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), ui.available_width() - 30.0, egui::FontSelection::Default);
+    ui.add_space(26.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, g.size().y), Sense::click());
+    let name = chart_name(next);
+    let resp = named(resp, &name).on_hover_text(name.as_str()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    ui.painter().galley(rect.min, g, theme::text());
+    let chevron = pos2(rect.right() - 11.0, rect.center().y);
+    ui.painter().circle_filled(chevron, 13.0, theme::glass(0.06 + 0.08 * h));
+    widgets::icon_at(ui, chevron, icon::CHEVRON_DOWN, 16.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+    ui.add_space(12.0);
+    resp.clicked()
+}
+
+/// One chart under its title (see [`chart_header`], which `next` and the answer are for):
+/// rank and move, then the song; a click plays the chart from it.
+fn chart_list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, chart: &TopChart, next: Option<&TopChart>, acts: &mut Vec<Action>) -> bool {
+    ui.push_id(&chart.country, |ui| {
+        let swap = chart_header(ui, &chart_name(chart), next);
         ui.add_space(8.0);
-        list(ui, &rows, &app.liked, &c.top, true, |i, _| Some(i + 1), ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable: false, page: &app.page, own: false }, &mut app.actions);
-    }
+        let shown: Vec<usize> = (0..chart.tracks.len()).filter(|&i| rows.shows(&chart.tracks[i])).collect();
+        widgets::visible_rows(ui, shown.len(), |ui, k| {
+            let i = shown[k];
+            let t = &chart.tracks[i];
+            ui.push_id(&t.id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let h = crate::preset::active().app.row_look.height;
+                    let (slot, _) = ui.allocate_exact_size(vec2(58.0, h), Sense::hover());
+                    rank(ui, slot, i + 1, chart.moves.get(i).copied().unwrap_or_default());
+                    if track_row(ui, t, &rows.opts(liked, t, None, false), acts).clicked() {
+                        acts.push(Action::Play(chart.tracks.clone(), i));
+                    }
+                });
+            });
+        });
+        swap
+    })
+    .inner
+}
+
+/// A chart rank, after the arrow (or dot) of its move since the last chart.
+fn rank(ui: &Ui, slot: Rect, n: usize, mv: ChartMove) {
+    let p = ui.painter();
+    let (cy, ax) = (slot.center().y, slot.left() + 10.0);
+    match mv {
+        ChartMove::Up => p.add(egui::Shape::convex_polygon(vec![pos2(ax, cy - 4.0), pos2(ax + 5.0, cy + 3.0), pos2(ax - 5.0, cy + 3.0)], Color32::from_rgb(52, 199, 89), egui::Stroke::NONE)),
+        ChartMove::Down => p.add(egui::Shape::convex_polygon(vec![pos2(ax - 5.0, cy - 3.0), pos2(ax + 5.0, cy - 3.0), pos2(ax, cy + 4.0)], Color32::from_rgb(255, 69, 58), egui::Stroke::NONE)),
+        ChartMove::Same => p.circle_filled(pos2(ax, cy), 2.5, theme::text_dim()),
+    };
+    p.text(pos2(slot.right() - 14.0, cy), Align2::RIGHT_CENTER, n.to_string(), theme::semibold(15.0), theme::text());
 }
 
 // ------------------------------------------------------------------ explore

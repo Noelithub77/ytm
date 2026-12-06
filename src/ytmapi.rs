@@ -486,6 +486,30 @@ impl Api {
         Ok(v)
     }
 
+    /// POST `body` to youtube.com's `/youtubei/v1/<endpoint>` signed out, in English (its
+    /// counts are read as English text), for what only youtube.com answers.
+    pub async fn call_youtube(&self, endpoint: &str, mut body: Value) -> anyhow::Result<Value> {
+        const YOUTUBE: &str = "https://www.youtube.com";
+        const VERSION: &str = "2.20251120.01.00";
+        anyhow::ensure!(!self.unavailable.load(Relaxed), Unavailable);
+        body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": VERSION, "hl": crate::locale::ENGLISH.hl, "gl": self.locale().gl } });
+        let resp = crate::proxy::http()
+            .post(format!("{YOUTUBE}/youtubei/v1/{endpoint}?prettyPrint=false"))
+            .header("User-Agent", webmusic::UA)
+            .header("Origin", YOUTUBE)
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", VERSION)
+            .header("Cookie", CONSENT)
+            .timeout(Duration::from_secs(15))
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        anyhow::ensure!(status.is_success(), ApiError { status: status.as_u16(), msg: String::new() });
+        Ok(serde_json::from_str(&text)?)
+    }
+
     /// POST `body` to youtube.com's `/youtubei/v1/<endpoint>` as the signed-in account, the
     /// way its web client does: for what only youtube.com answers.
     pub async fn call_youtube_signed_in(&self, endpoint: &str, mut body: Value) -> anyhow::Result<Value> {

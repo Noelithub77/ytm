@@ -84,7 +84,7 @@ pub enum Page {
     /// A Moods & genres category, by its browse params.
     Mood(String),
     Library(LibTab),
-    /// The global charts, from the sidebar or Alt+G.
+    /// The country's and the world's top 100, from the sidebar or Alt+G.
     Charts,
     Search(String),
     Album(String),
@@ -607,8 +607,8 @@ pub struct App {
     /// When to ask for History again, a while after a song starts, so it lists that song
     /// by the time it's opened.
     history_due: Option<f64>,
-    /// The global charts (the Charts page).
-    charts: Option<crate::ytm::Charts>,
+    /// The Charts page's top 100s.
+    charts: Option<crate::ytm::TopCharts>,
     uploads: Option<Vec<Track>>,
     /// Library › Downloads, read from the download index when the tab opens.
     downloads: Option<Vec<Track>>,

@@ -213,7 +213,7 @@ impl App {
             self.bridge.start(move || wake.request_repaint());
         }
         let video_id = self.playing_track().map(|t| t.id.clone()).unwrap_or_default();
-        self.bridge.publish_state(&State { video_id: video_id.clone(), snap: self.remote_snapshot() });
+        self.bridge.publish_state(&State { video_id: video_id.clone(), snap: self.remote_snapshot(), hearts: self.bridge.hearts() });
         // The window may be hidden, and nothing else would move the position along.
         if self.playing() {
             ctx.request_repaint_after(Duration::from_secs(1));

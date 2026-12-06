@@ -629,7 +629,15 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         // A label too long for a narrowed sidebar ends in "…", in full on hover while it's
         // open all the way.
         let x0 = rect.left();
-        let room = rect.right() - item.side_margin - 8.0 - (x0 + 48.0 + item.slide);
+        // Its single-key shortcut, shown at the end of the open sidebar's row.
+        let keys = &super::actions::PAGE_KEYS;
+        let key = match page {
+            Page::Home => Some(keys[0].1),
+            Page::Library(LibTab::History) => Some(keys[1].1),
+            Page::Charts => Some(keys[2].1),
+            _ => None,
+        };
+        let room = rect.right() - item.side_margin - 8.0 - (x0 + 48.0 + item.slide) - if key.is_some() { 30.0 } else { 0.0 };
         let font = if selected { theme::semibold(15.0) } else { theme::regular(15.0) };
         // Cut at its logical end in a right-to-left language too.
         let text = widgets::galley_based(ui, label, font, Color32::PLACEHOLDER, room, widgets::ui_base());
@@ -680,6 +688,11 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             };
             let at = pos2(x0 + 48.0 + slid, rect.center().y - text.size().y / 2.0);
             ui.painter().galley(at, text, theme::with_alpha(fg, a * lerp(idle..=1.0, (h + s).min(1.0))));
+            if let Some(key) = key {
+                let cap = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(20.0, 20.0));
+                ui.painter().rect_filled(cap, 5.0, theme::glass(0.08 * a));
+                ui.painter().text(cap.center(), egui::Align2::CENTER_CENTER, key, theme::semibold(11.5), theme::with_alpha(theme::text_dim(), a * 0.9));
+            }
         }
         if resp.clicked() {
             *go_to = Some(page);
@@ -1336,7 +1349,14 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
                 edit.request_focus();
             }
         }
-        if field.clicked() || ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::F)) {
+        // Ctrl+F, Alt+K, or / while not typing elsewhere.
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        let keyed = ui.input(|i| {
+            (i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::F))
+                || (i.modifiers.alt && i.key_pressed(egui::Key::K))
+                || (!typing && i.modifiers.is_none() && i.key_pressed(egui::Key::Slash))
+        });
+        if field.clicked() || keyed {
             edit.request_focus();
         }
         if edit.changed() {

@@ -2,7 +2,7 @@
 //! itself gets (see `ytmapi.rs` for the transport): home feed, search, albums,
 //! playlists, artists, radio, charts, the library, and edits to it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -1477,66 +1477,169 @@ fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
     (tracks, token)
 }
 
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Charts {
     /// Most played songs, when the chart page has a songs shelf.
     pub top: Vec<Track>,
     pub playlists: Vec<Card>,
     /// Channel IDs of the chart's top artists.
     pub artists: Vec<String>,
-    /// Its shelves of playlists and artists, under YouTube's own titles, as the Charts
-    /// page shows them.
-    #[serde(default)]
-    pub shelves: Vec<(String, Vec<Card>)>,
 }
 
 /// Charts for the country in Settings › Song info, or the global ones where YouTube Music
 /// has none for it.
 pub async fn charts(api: &Api) -> anyhow::Result<Charts> {
-    charts_in(api, api.locale().gl).await
+    charts_in(api, api.locale().gl, false).await
 }
 
 /// The chart page's country code for the whole world (music.youtube.com/charts › Global).
 pub const GLOBAL_CHARTS: &str = "ZZ";
 
-/// Charts for one country code, or [`GLOBAL_CHARTS`].
-pub async fn charts_in(api: &Api, gl: &str) -> anyhow::Result<Charts> {
+/// Charts for one country code, or [`GLOBAL_CHARTS`]; `english`: titled in English
+/// whatever the app's language, to be matched as text.
+async fn charts_in(api: &Api, gl: &str, english: bool) -> anyhow::Result<Charts> {
     let body = json!({ "browseId": "FEmusic_charts", "params": "sgYPRkVtdXNpY19leHBsb3Jl", "formData": { "selectedValues": [gl] } });
-    Ok(parse_charts(&api.call("browse", body, false).await?))
+    let v = if english { api.call_in_english("browse", body, false).await? } else { api.call("browse", body, false).await? };
+    Ok(parse_charts(&v))
 }
 
 fn parse_charts(v: &Value) -> Charts {
-    let mut c = Charts { top: Vec::new(), playlists: Vec::new(), artists: Vec::new(), shelves: Vec::new() };
+    let mut c = Charts { top: Vec::new(), playlists: Vec::new(), artists: Vec::new() };
     let sections = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
     for s in arr(sections) {
-        let carousel = &s["musicCarouselShelfRenderer"];
-        let mut shelf = Vec::new();
-        for i in arr(&carousel["contents"]).iter().filter(|i| !is_video(i)) {
+        for i in arr(&s["musicCarouselShelfRenderer"]["contents"]).iter().filter(|i| !is_video(i)) {
             if let Some(card) = two_row(&i["musicTwoRowItemRenderer"]) {
                 if matches!(card.target, Target::Playlist(_)) {
-                    shelf.push(card.clone());
                     c.playlists.push(card);
                 }
                 continue;
             }
             let r = &i["musicResponsiveListItemRenderer"];
-            if let Some(card @ Card { target: Target::Artist(_), .. }) = list_card(r) {
-                if let Target::Artist(id) = &card.target {
-                    c.artists.push(id.clone());
-                }
-                shelf.push(card);
+            if let Some(Card { target: Target::Artist(id), .. }) = list_card(r) {
+                c.artists.push(id);
             } else if c.top.len() < 100
                 && let Some(t) = list_item(r)
             {
                 c.top.push(t);
             }
         }
-        if !shelf.is_empty() {
-            let title = text(&carousel["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]).unwrap_or_default();
-            c.shelves.push((title, shelf));
-        }
     }
     c
+}
+
+/// A song's move on a chart since its last edition.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum ChartMove {
+    #[default]
+    Same,
+    Up,
+    Down,
+}
+
+/// One "Top 100 Music Videos" chart, in rank order. Each song's `plays` is its video's views.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TopChart {
+    /// Its country code, or [`GLOBAL_CHARTS`].
+    pub country: String,
+    pub tracks: Vec<Track>,
+    /// Beside `tracks`, one each.
+    pub moves: Vec<ChartMove>,
+}
+
+/// The Charts page's top 100s, left to right: the country's (Settings › Song info), the
+/// United States', the world's. A country with no chart of its own gets the world's, which
+/// shows once.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TopCharts {
+    pub charts: Vec<TopChart>,
+}
+
+pub async fn top_charts(api: &Api) -> anyhow::Result<TopCharts> {
+    let gl = api.locale().gl;
+    let (local, us, global) = tokio::join!(top_chart(api, gl), top_chart(api, "US"), top_chart(api, GLOBAL_CHARTS));
+    // The world's is the one that must come; the others are left out on failure.
+    let global = global?;
+    let mut ids = Vec::new();
+    let mut charts = Vec::new();
+    for (gl, chart) in [(gl, local), ("US", us), (GLOBAL_CHARTS, Ok(global))] {
+        match chart {
+            Ok(Some((id, chart))) if !ids.contains(&id) => {
+                ids.push(id);
+                charts.push(chart);
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("{gl} chart: {e}"),
+        }
+    }
+    Ok(TopCharts { charts })
+}
+
+/// The country's top 100 music videos and its playlist ID; `None` where the chart page has
+/// no such playlist.
+async fn top_chart(api: &Api, gl: &str) -> anyhow::Result<Option<(String, TopChart)>> {
+    let charts = charts_in(api, gl, true).await?;
+    // Not "Top 100 Live Performances", listed beside it.
+    let Some(card) = charts.playlists.iter().find(|c| c.title.starts_with("Top 100 Music Videos")) else { return Ok(None) };
+    let Target::Playlist(id) = &card.target else { return Ok(None) };
+    let browse = json!({ "browseId": format!("VL{id}") });
+    // youtube.com's page of the same playlist has what YouTube Music's leaves out: views.
+    let (v, views) = tokio::join!(api.call("browse", browse.clone(), false), api.call_youtube("browse", browse));
+    let v = v?;
+    let (pl, _, _) = parse_playlist(&v, id).ok_or_else(|| anyhow::anyhow!("YouTube Music returned an empty chart"))?;
+    let moves = chart_moves(&v);
+    let views = views.map(|v| video_views(&v)).inspect_err(|e| log::warn!("chart views: {e}")).unwrap_or_default();
+    let tracks: Vec<Track> = pl.tracks.into_iter().take(100).map(|t| Track { plays: views.get(&t.id).copied().or(t.plays), ..t }).collect();
+    let moves = tracks.iter().map(|t| moves.get(&t.id).copied().unwrap_or_default()).collect();
+    Ok(Some((id.clone(), TopChart { country: gl.to_owned(), tracks, moves })))
+}
+
+/// Each chart row's move, by video ID, from the arrow YouTube Music puts by its rank.
+fn chart_moves(v: &Value) -> HashMap<String, ChartMove> {
+    fn walk(v: &Value, out: &mut HashMap<String, ChartMove>) {
+        match v {
+            Value::Object(m) => {
+                if let (Some(id), Some(icon)) = (v["playlistItemData"]["videoId"].as_str(), v["customIndexColumn"]["musicCustomIndexColumnRenderer"]["icon"]["iconType"].as_str()) {
+                    let mv = match icon {
+                        "ARROW_DROP_UP" => ChartMove::Up,
+                        "ARROW_DROP_DOWN" => ChartMove::Down,
+                        _ => ChartMove::Same,
+                    };
+                    out.insert(id.to_owned(), mv);
+                }
+                m.values().for_each(|v| walk(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = HashMap::new();
+    walk(v, &mut out);
+    out
+}
+
+/// Each video's views, by ID, from youtube.com's page of a playlist ("100M views" among
+/// its lines).
+fn video_views(v: &Value) -> HashMap<String, u64> {
+    fn walk(v: &Value, out: &mut HashMap<String, u64>) {
+        match v {
+            Value::Object(m) => {
+                let lockup = &v["lockupViewModel"];
+                if let Some(id) = lockup["contentId"].as_str() {
+                    let rows = arr(&lockup["metadata"]["lockupMetadataViewModel"]["metadata"]["contentMetadataViewModel"]["metadataRows"]);
+                    let views = rows.iter().flat_map(|r| arr(&r["metadataParts"])).filter_map(|p| p["text"]["content"].as_str()).find(|t| t.ends_with(" views")).and_then(count);
+                    if let Some(n) = views {
+                        out.insert(id.to_owned(), n);
+                    }
+                    return;
+                }
+                m.values().for_each(|v| walk(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = HashMap::new();
+    walk(v, &mut out);
+    out
 }
 
 /// New albums and singles (personalised when signed in).
@@ -2860,6 +2963,20 @@ fn upload_page(run: &Value) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chart_rows_take_their_move_and_only_the_views_part() {
+        let row = |id: &str, icon: &str| json!({"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": id}, "customIndexColumn": {"musicCustomIndexColumnRenderer": {"icon": {"iconType": icon}}}}});
+        let v = json!({"rows": [row("a", "ARROW_DROP_UP"), row("b", "ARROW_DROP_DOWN"), row("c", "ARROW_CHART_NEUTRAL")]});
+        let moves = chart_moves(&v);
+        assert_eq!((moves["a"], moves["b"], moves["c"]), (ChartMove::Up, ChartMove::Down, ChartMove::Same));
+        // The channel can have digits in its name, and the date always does.
+        let lockup = |id: &str, parts: &[&str]| json!({"lockupViewModel": {"contentId": id, "metadata": {"lockupMetadataViewModel": {"metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": parts.iter().map(|p| json!({"text": {"content": p}})).collect::<Vec<_>>()}]}}}}}});
+        let w = json!({"items": [lockup("a", &["Play DMF and 2 more", "1.2M views", "3 weeks ago"]), lockup("b", &["T-Series", "1 month ago"])]});
+        let views = video_views(&w);
+        assert_eq!(views.get("a"), Some(&1_200_000));
+        assert_eq!(views.get("b"), None);
+    }
 
     #[test]
     fn a_refused_add_offering_add_anyway_is_about_duplicates() {
@@ -4619,3 +4736,4 @@ mod podcast_tests {
         assert!(matches!(&shelves[2].kind, ShelfKind::Cards(c) if c.len() == 1 && c[0].title == "Artist B"));
     }
 }
+
