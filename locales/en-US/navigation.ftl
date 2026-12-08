@@ -69,3 +69,4 @@ nav-all-downloads = All downloads
 nav-offline-track-missing = File unavailable
 nav-offline-downloads = Songs saved on this computer. They play from their files, so they work offline and without signing in.
 nav-no-downloads = No downloads yet. Download a song from its ⋮ menu, or a whole album or playlist from its page.
+nav-speed-dial = Speed dial

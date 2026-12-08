@@ -58,3 +58,5 @@ palette-actions = Actions
 palette-title = Command palette
 palette-search = Search pages, settings, playlists and actions
 palette-search-for = Search for “{ $query }”
+widget-pin-speed-dial = Pin to speed dial
+widget-unpin-speed-dial = Unpin from speed dial

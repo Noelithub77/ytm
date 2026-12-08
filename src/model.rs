@@ -204,6 +204,24 @@ pub struct Shelf {
     #[serde(default)]
     pub own: bool,
     pub kind: ShelfKind,
+    /// Speed dial (desktop YouTube Music: Pin to Listen again), one for each of `kind`'s
+    /// cards: what pins it and whether it's pinned, where YouTube Music offers that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dials: Vec<Option<Dial>>,
+}
+
+/// What Speed dial pins: a song, or a playlist by its id (an album's `OLAK…` one, an
+/// artist's radio), as YouTube Music names them in the pin's feedback token.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DialKey {
+    Song(String),
+    List(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Dial {
+    pub key: DialKey,
+    pub pinned: bool,
 }
 
 /// Which of Home's shelves is Quick picks: by its title in English (`hl`, Settings › Song
@@ -222,7 +240,7 @@ mod quick_picks_tests {
 
     fn shelf(title: &str, songs: bool) -> Shelf {
         let kind = if songs { ShelfKind::Songs { tracks: vec![], rows: 4 } } else { ShelfKind::Cards(vec![]) };
-        Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, kind }
+        Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, kind, dials: vec![] }
     }
 
     #[test]

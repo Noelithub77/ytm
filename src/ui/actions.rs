@@ -331,6 +331,7 @@ impl App {
                     self.pinned.insert(0, id);
                 }
             }
+            Action::SpeedDial(key, pin) => self.set_speed_dial(key, pin),
             Action::Download(track) => {
                 self.toast(crate::tr!("status-downloading", title = track.title.as_str()));
                 // The song version playing for a music video: that video plays the file too.
@@ -627,6 +628,7 @@ impl App {
         }
         palette::shortcut(self, ctx);
         self.page_shortcuts(ctx);
+        self.speed_dial_keys(ctx);
         let typing = ctx.egui_wants_keyboard_input();
         // In a text box, Ctrl+arrows move the cursor by words (and lines) instead; on a
         // focused button or slider they still skip and change the volume.

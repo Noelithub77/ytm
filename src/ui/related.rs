@@ -147,6 +147,7 @@ mod tests {
             strap_thumb: None,
             own: false,
             kind: ShelfKind::Cards(Vec::new()),
+            dials: vec![],
         }
     }
 

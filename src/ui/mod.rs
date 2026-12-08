@@ -40,6 +40,7 @@ mod row_drag;
 mod seek_wheel;
 mod shell;
 mod shuffle;
+mod speed_dial;
 mod titlebar;
 mod volume_wheel;
 pub use titlebar::{custom as custom_titlebar, init as init_titlebar, inset as titlebar_inset, set_hwnd as set_titlebar_hwnd};
@@ -301,6 +302,8 @@ pub enum Action {
     Share(Target),
     /// Keep a playlist at the top of the sidebar and Library › Playlists (true), or not.
     Pin(String, bool),
+    /// Pin to Speed dial (true), or unpin.
+    SpeedDial(crate::model::DialKey, bool),
     AddToPlaylist(Vec<Track>),
     /// Rows (indices into the open playlist) to take out of it.
     RemoveFromPlaylist(Vec<usize>),
@@ -2236,6 +2239,7 @@ impl eframe::App for App {
             false => Vec::new(),
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("kept-downloaded"), kept));
+        self.publish_dials(&ctx);
         // The file can change with nothing else going on here.
         if self.accent_source == AccentSource::File {
             ctx.request_repaint_after(Duration::from_secs(2));

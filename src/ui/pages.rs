@@ -588,6 +588,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         return;
     }
     let rows = Rows::new(app, now);
+    // Listen again, Home's first shelf, as the phone's Speed dial.
+    super::speed_dial::grid(app, ui, tr!("nav-speed-dial"));
     let Some(h) = &app.home else { return };
     if h.shelves.is_empty() {
         ui.add_space(40.0);
@@ -606,13 +608,13 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
             _ => browse_label(&s.title),
         };
         match &s.kind {
+            ShelfKind::Cards(_) if s.own => {}
             ShelfKind::Cards(cards) => {
                 let cards: Vec<&Card> = cards.iter().filter(|c| !matches!(&c.target, Target::Song(t) if !rows.shows(t))).collect();
                 if cards.is_empty() {
                     continue;
                 }
-                let (strap, thumb) = if s.own { (None, None) } else { (s.strapline.as_deref(), s.strap_thumb.as_deref()) };
-                cards_shelf(ui, &app.liked, &mut app.actions, &id, title, strap, thumb, &cards);
+                cards_shelf(ui, &app.liked, &mut app.actions, &id, title, s.strapline.as_deref(), s.strap_thumb.as_deref(), &cards);
             }
             ShelfKind::Songs { tracks, rows: n } => {
                 let more = picks == Some(i) && !h.picks_loading && !h.picks_expanded;

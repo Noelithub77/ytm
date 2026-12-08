@@ -53,6 +53,8 @@ pub enum Req {
     Link { link: Link, to: LinkUse },
     /// Remove a past search (its token) from the account's history.
     ForgetSearch(String),
+    /// Pin to Speed dial, or unpin; always answered as `Resp::SpeedDialSet`.
+    SpeedDial { key: crate::model::DialKey, pin: bool },
     /// `load` comes back with the album, so an older answer can't replace a newer one.
     Album { id: String, load: u64 },
     Artist(String),
@@ -180,6 +182,7 @@ impl Req {
             Req::Search(_) | Req::SearchSignedOut(_) | Req::SearchIn { .. } | Req::SearchMore { .. } => crate::tr!("settings-search"),
             Req::Suggest { .. } => crate::tr!("settings-search"),
             Req::ForgetSearch(_) => crate::tr!("nav-remove-recent-search"),
+            Req::SpeedDial { .. } => crate::tr!("nav-speed-dial"),
             Req::Album { .. } => crate::tr!("ui-album"),
             Req::Artist(_) | Req::ArtistReleases { .. } => crate::tr!("ui-artist"),
             Req::Playlist { .. } => crate::tr!("transfer-playlist"),
@@ -592,6 +595,8 @@ pub enum Resp {
     LikedMany { video_ids: Vec<String>, failed: Vec<String>, like: bool, others: Vec<String> },
     /// A subscribe or unsubscribe went through (`ok`), or didn't.
     Subscribed { channel_id: String, on: bool, ok: bool },
+    /// A Speed dial pin or unpin went through (`ok`), or didn't.
+    SpeedDialSet { pin: bool, ok: bool },
     PlaylistCreated { id: String, songs: usize },
     PlaylistChanged { id: String, change: PlaylistChange },
     /// Songs (`video_ids`) weren't taken out of this playlist, though they've left it here
@@ -663,6 +668,7 @@ impl Resp {
                 | Resp::ArtistReleases { .. }
                 | Resp::Link { .. }
                 | Resp::Subscribed { .. }
+                | Resp::SpeedDialSet { .. }
                 | Resp::Related { .. }
         )
     }
@@ -1539,6 +1545,13 @@ impl Backend {
                 Req::ForgetSearch(token) => {
                     ytm::forget_search(api, &token).await?;
                     Resp::SearchForgotten
+                }
+                Req::SpeedDial { key, pin } => {
+                    let result = ytm::speed_dial(api, &key, pin).await;
+                    if let Err(e) = &result {
+                        log::warn!("speed dial pin={pin} {key:?}: {e:#}");
+                    }
+                    Resp::SpeedDialSet { pin, ok: result.is_ok() }
                 }
                 Req::Album { id, load } => Resp::Collection { load, c: ytm::album(api, &id).await?, more: false },
                 Req::Playlist { id, load, stream: false } => {

@@ -16,8 +16,11 @@ This repository is Noel's personal fork, `Noelithub77/ytm`, of [`grapedjuice/ytm
 | History and Charts asked for at launch, saved under `pages/` in the data folder, History asked again 20 s after each song starts | `ui/page_store.rs`, `ui/responses.rs`, `backend.rs` (`Req::History`/`Req::Charts` `warm`) |
 | Now-playing bridge: `$XDG_RUNTIME_DIR/ytm-rs.sock`, state and lyrics out, remote commands (plus `seek`) in; `hearts` in the state counts `like` commands, for the widget's toast | `bridge.rs`, `ui/integrations.rs` (`sync_bridge`), `remote.rs` (`Cmd::Seek`) |
 | YouTube Music's own icon by default | `appicon.rs` (`DEFAULT`) |
+| Speed dial: Listen again's first nine as a 3×3 grid atop Home, keys 1–9 play a tile, Pin/Unpin to speed dial in song and card menus. The pins are YouTube Music's own ("Pin to Listen again", a feedback token), so they're the phone app's | `ui/speed_dial.rs`, `ytm.rs` (`speed_dial`, `dial_token`, `read_dial`), `model.rs` (`Shelf::dials`), `ui/pages.rs` (`home`), `ui/widgets.rs` (menus) |
 
 The bridge's client is the `noel.shibumi.media` Omarchy shell plugin in `~/dotfiles` (`YtmBridge.qml`): it shows the app's lyrics instead of looking them up, and a toast when a `like` command (Caps+Shift+W, a `socat` line in `~/.config/hypr/bindings.lua`) turns the heart. Keep the line format in `bridge.rs`'s module comment in step with it.
+
+**Live tests.** The `#[ignore]`d `*_live` tests call YouTube for real. Signed in, they need `YTM_TEST_KEYRING=1` as well as `YTM_DATA_DIR`: tests leave the desktop keyring alone otherwise (`vault.rs`, `use_store`) and run signed out without a word.
 
 **Operating it.** `./ops --help` lists the commands. `./ops deploy` builds the `local` profile (release with thin LTO, much quicker than upstream's fat LTO) and installs it over `~/.local/lib/ytm-rs/ytm-rs`, keeping `ytm-rs.previous` (`./ops rollback`); `--restart` restarts a running app. It removes upstream's `install.txt`, which would otherwise let the app replace itself with an upstream release. The app's id stays `ytm-rs` (window class, MPRIS `org.mpris.MediaPlayer2.ytm_rs`, data folder), which Noel's Hyprland bindings use.
 

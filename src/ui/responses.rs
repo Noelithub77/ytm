@@ -693,6 +693,7 @@ impl App {
                 self.go(Page::Playlist(id));
             }
             Resp::PlaylistChanged { id, change } => self.on_playlist_changed(id, change),
+            Resp::SpeedDialSet { pin, ok } => self.on_speed_dial_set(pin, ok),
             Resp::Subscribed { channel_id, on, ok } => {
                 // As it now stands, over a reload fetched before the change.
                 let now = self.subscriptions.finish(&channel_id, on, ok);

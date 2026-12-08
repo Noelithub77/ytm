@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::backend::{ArtistPage, ArtistReleaseLoad, ArtistReleasePage, ArtistReleaseShelf, ArtistReleaseSource, Collection};
-use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Thumb, Track};
+use crate::model::{Card, Chip, Dial, DialKey, Link, Shelf, ShelfKind, Target, Thumb, Track};
 use crate::ytmapi::Api;
 
 pub struct HomePage {
@@ -2518,6 +2518,7 @@ fn shelf(s: &Value) -> Option<Shelf> {
     let strap_thumb = thumbs(&h["thumbnail"]["musicThumbnailRenderer"]).into_iter().next().map(|t| t.url);
     let own = page_type(&h["thumbnail"]["musicThumbnailRenderer"]["onTap"]) == Some("MUSIC_PAGE_TYPE_USER_CHANNEL");
     let items: Vec<&Value> = arr(&r["contents"]).iter().filter(|i| !is_video(i)).collect();
+    let mut dials = vec![];
     let kind = if podcasts() && items.iter().any(|i| !i["musicMultiRowListItemRenderer"].is_null()) {
         let tracks: Vec<Track> = items.iter().filter_map(|i| episode(&i["musicMultiRowListItemRenderer"])).collect();
         let rows = r["numItemsPerColumn"].as_str().and_then(|n| n.parse().ok()).unwrap_or(3);
@@ -2527,13 +2528,100 @@ fn shelf(s: &Value) -> Option<Shelf> {
         let rows = r["numItemsPerColumn"].as_str().and_then(|n| n.parse().ok()).unwrap_or(4);
         ShelfKind::Songs { tracks, rows }
     } else {
-        ShelfKind::Cards(items.iter().filter_map(|i| two_row(&i["musicTwoRowItemRenderer"])).collect())
+        let (cards, d): (Vec<Card>, Vec<Option<Dial>>) =
+            items.iter().map(|i| &i["musicTwoRowItemRenderer"]).filter_map(|r| Some((two_row(r)?, menu_dial(&r["menu"])))).unzip();
+        dials = if d.iter().any(Option::is_some) { d } else { vec![] };
+        ShelfKind::Cards(cards)
     };
     let empty = match &kind {
         ShelfKind::Cards(c) => c.is_empty(),
         ShelfKind::Songs { tracks, .. } => tracks.is_empty(),
     };
-    (!empty).then_some(Shelf { title, strapline, strap_thumb, own, kind })
+    (!empty).then_some(Shelf { title, strapline, strap_thumb, own, kind, dials })
+}
+
+// ------------------------------------------------------------------ speed dial
+
+/// Pin `key` to Speed dial, or unpin it: the list the phone app shows atop Home, and
+/// desktop YouTube Music as Listen again's first cards.
+pub async fn speed_dial(api: &Api, key: &DialKey, pin: bool) -> anyhow::Result<()> {
+    let v = api.call_signed_in("feedback", json!({ "feedbackTokens": [dial_token(key, pin)] })).await?;
+    anyhow::ensure!(v["feedbackResponses"][0]["isProcessed"] == true, "YouTube Music didn't change Speed dial");
+    Ok(())
+}
+
+/// The pin offered in a card's menu, read from its toggle's token: pinned when what the
+/// toggle does first is unpin.
+fn menu_dial(menu: &Value) -> Option<Dial> {
+    arr(&menu["menuRenderer"]["items"])
+        .iter()
+        .find_map(|i| read_dial(i["toggleMenuServiceItemRenderer"]["defaultServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"].as_str()?))
+}
+
+/// Speed dial's feedback token, as YouTube Music writes it (protobuf, base64url):
+/// `2 { 60 { key, 3: 1 pin | 2 unpin, 4 { 2: 2 } } }`, the key `2 { 1: video id }` for a
+/// song and `1 { 1: playlist id }` for a list.
+pub fn dial_token(key: &DialKey, pin: bool) -> String {
+    use base64::Engine;
+    let (field, id) = match key {
+        DialKey::Song(id) => (2, id),
+        DialKey::List(id) => (1, id),
+    };
+    let mut f60 = proto_bytes(&[field << 3 | 2], &proto_bytes(&[0x0a], id.as_bytes()));
+    f60.extend([0x18, if pin { 1 } else { 2 }, 0x22, 0x03, 0x12, 0x01, 0x02]);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(proto_bytes(&[0x12], &proto_bytes(&[0xe2, 0x03], &f60)))
+}
+
+/// A token read back only when it's one `dial_token` writes, so another toggle's
+/// (Save to library, Like) is never taken for it.
+fn read_dial(token: &str) -> Option<Dial> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.trim_end_matches('=')).ok()?;
+    let (f60, _) = proto_field(proto_field(&bytes, &[0x12])?.0, &[0xe2, 0x03])?;
+    let (song, (inner, rest)) = match proto_field(f60, &[0x12]) {
+        Some(f) => (true, f),
+        None => (false, proto_field(f60, &[0x0a])?),
+    };
+    let id = String::from_utf8(proto_field(inner, &[0x0a])?.0.to_vec()).ok()?;
+    let key = if song { DialKey::Song(id) } else { DialKey::List(id) };
+    let pinned = match rest.get(..2)? {
+        [0x18, 2] => true,
+        [0x18, 1] => false,
+        _ => return None,
+    };
+    (dial_token(&key, !pinned) == token.trim_end_matches('=')).then_some(Dial { key, pinned })
+}
+
+/// A length-delimited protobuf field: its tag, length and bytes.
+fn proto_bytes(tag: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut out = tag.to_vec();
+    let mut n = body.len();
+    while n >= 0x80 {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+    out.extend_from_slice(body);
+    out
+}
+
+/// The bytes of the length-delimited field `b` starts with, if its tag is `tag`, and what follows it.
+fn proto_field<'a>(b: &'a [u8], tag: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
+    let mut rest = b.strip_prefix(tag)?;
+    let (mut len, mut shift) = (0usize, 0);
+    loop {
+        let (&byte, more) = rest.split_first()?;
+        rest = more;
+        len |= ((byte & 0x7f) as usize) << shift;
+        shift += 7;
+        if byte < 0x80 {
+            break;
+        }
+        if shift > 21 {
+            return None;
+        }
+    }
+    (rest.len() >= len).then(|| rest.split_at(len))
 }
 
 /// The album a menu's Go to album opens: a song card's only mention of its album.
@@ -4737,3 +4825,29 @@ mod podcast_tests {
     }
 }
 
+
+#[cfg(test)]
+mod speed_dial_tests {
+    use super::{dial_token, read_dial};
+    use crate::model::{Dial, DialKey};
+
+    /// Tokens as YouTube Music sent them: unpin a pinned song, unpin Liked Music.
+    const UNPIN_SONG: &str = "EhniAxYSDQoLOVg1Q1VEWHBYVkUYAiIDEgEC";
+    const UNPIN_LIKED: &str = "EhDiAw0KBAoCTE0YAiIDEgEC";
+
+    #[test]
+    fn pin_tokens_are_written_byte_for_byte_as_youtube_music_writes_them() {
+        assert_eq!(dial_token(&DialKey::Song("9X5CUDXpXVE".into()), false), UNPIN_SONG);
+        assert_eq!(dial_token(&DialKey::List("LM".into()), false), UNPIN_LIKED);
+        // An unpin offered first means it's pinned.
+        assert_eq!(read_dial(UNPIN_SONG), Some(Dial { key: DialKey::Song("9X5CUDXpXVE".into()), pinned: true }));
+        assert_eq!(read_dial(&dial_token(&DialKey::List("OLAK5uy_lYdwxvfKoDIiUba2_Dh1Pc-zOLLANCwKY".into()), true)).map(|d| d.pinned), Some(false));
+    }
+
+    #[test]
+    fn another_toggles_token_is_not_taken_for_a_pin() {
+        // Save to library's, from the same menu.
+        assert_eq!(read_dial("AB9zfpICi6M4t5WBhnUkf-q2CfGE5NjK-V2gBUEi8OmT56-WYvRWr8369CwPwUMqxuVxLPXWB_xQqFoD_-l4uyrv3CeJKfMAGw"), None);
+        assert_eq!(read_dial("EhniAxYSDQoLOVg1Q1VEWHBYVkUYAyIDEgEC"), None);
+    }
+}

@@ -58,3 +58,6 @@ discord-view-album = View album
 status-kept-downloaded = Kept downloaded: songs added to this playlist are downloaded too
 status-not-kept-downloaded = No longer kept downloaded. Songs downloaded already stay
 status-resumed-at = Picking up where you left off, at { $time }
+status-speed-dial-pinned = Pinned to speed dial
+status-speed-dial-unpinned = Unpinned from speed dial
+status-speed-dial-failed = Couldn't change speed dial

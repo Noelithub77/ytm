@@ -1056,6 +1056,11 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<bool>,
             {
                 acts.push(Action::Pin(id.clone(), !pinned));
             }
+            let list = || match t {
+                Target::Playlist(id) => Some(super::speed_dial::list_key(id)),
+                _ => None,
+            };
+            super::speed_dial::menu_item(ui, super::speed_dial::target_id(t), list, acts);
             if super::actions::shareable(t) {
                 menu_divider(ui);
                 if menu_action(ui, None, crate::tr!("ui-copy-link")) {
@@ -1258,6 +1263,7 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
     if menu_action(ui, Some(icon::LIST_PLUS), crate::tr!("ui-add-playlist")) {
         acts.push(Action::AddToPlaylist(vec![t.clone()]));
     }
+    super::speed_dial::menu_item(ui, &t.id, || Some(crate::model::DialKey::Song(t.id.clone())), acts);
     if let Some(remove) = remove
         && menu_action(ui, Some(icon::LIST_MINUS), crate::tr!("ui-remove-playlist"))
     {
