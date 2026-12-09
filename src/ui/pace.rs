@@ -16,6 +16,8 @@ struct Pace {
     window: Instant,
     frames: u32,
     worst: Duration,
+    /// Each frame's own work, `logic` through `ui` (YTM_FPS_LOG).
+    work: Vec<Duration>,
 }
 
 /// Waits out the rest of the gap since the last frame. The gap is a little under one
@@ -27,7 +29,8 @@ struct Pace {
 ///
 /// Dev hooks: YTM_FPS=<hz> holds each frame to exactly 1/<hz> s instead, as vsync does
 /// on a visible window of that refresh rate (test windows sit off-screen, where Windows
-/// gives them ~21 fps); YTM_FPS_LOG logs the rate reached every 5 s.
+/// gives them ~21 fps); YTM_FPS_LOG logs the rate reached every 5 s, and how long
+/// frames took to make (p50, p95, longest), drawing on the GPU aside.
 pub(super) fn frame(ctx: &egui::Context) {
     // A second pass in the same frame is no new frame.
     if ctx.current_pass_index() > 0 {
@@ -41,7 +44,7 @@ pub(super) fn frame(ctx: &egui::Context) {
     };
     let mut st = STATE.lock().unwrap();
     let now = Instant::now();
-    let p = st.get_or_insert_with(|| Pace { last: now, gap: gap(), gap_checked: now, window: now, frames: 0, worst: Duration::ZERO });
+    let p = st.get_or_insert_with(|| Pace { last: now, gap: gap(), gap_checked: now, window: now, frames: 0, worst: Duration::ZERO, work: Vec::new() });
     // The window may have moved to a screen with another refresh rate.
     if now - p.gap_checked >= Duration::from_secs(1) {
         p.gap = gap();
@@ -59,11 +62,33 @@ pub(super) fn frame(ctx: &egui::Context) {
     let span = p.last.duration_since(p.window).as_secs_f64();
     if span >= 5.0 {
         if std::env::var_os("YTM_FPS_LOG").is_some() {
-            log::info!("fps {:.1}, longest frame {} ms", p.frames as f64 / span, p.worst.as_millis());
+            p.work.sort_unstable();
+            let at = |q: f64| p.work.get(((p.work.len() as f64 * q) as usize).min(p.work.len().saturating_sub(1))).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            log::info!("fps {:.1}, longest frame {} ms, work p50 {:.2} p95 {:.2} max {:.2} ms", p.frames as f64 / span, p.worst.as_millis(), at(0.5), at(0.95), at(1.0));
         }
         p.window = p.last;
         p.frames = 0;
         p.worst = Duration::ZERO;
+        p.work.clear();
+    }
+}
+
+/// Held through `ui`: dropped, the frame's work is done (for YTM_FPS_LOG's work times).
+pub(super) struct Work;
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        work_done();
+    }
+}
+
+fn work_done() {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("YTM_FPS_LOG").is_some()) {
+        return;
+    }
+    if let Some(p) = STATE.lock().unwrap().as_mut() {
+        p.work.push(p.last.elapsed());
     }
 }
 

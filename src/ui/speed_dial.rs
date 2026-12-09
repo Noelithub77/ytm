@@ -1,6 +1,6 @@
-//! Speed dial, as the phone app has it: Home's first nine of Listen again as a grid
-//! (YouTube Music lists the pinned ones first), keys 1–9 to play them, and Pin to speed
-//! dial in song and card menus. The pins are YouTube Music's own, so they're the phone's.
+//! Speed dial, as the phone app has it: Home's Listen again as two rows of tiles filling
+//! the width (YouTube Music lists the pinned ones first), keys 1–9 to play the first nine,
+//! and Pin to speed dial in song and card menus. The pins are YouTube Music's own, so they're the phone's.
 
 use std::sync::Arc;
 
@@ -12,8 +12,7 @@ use crate::backend::Req;
 use crate::model::{Card, Dial, DialKey, ShelfKind, Target};
 use crate::theme::{self, icon};
 
-const TILES: usize = 9;
-const KEYS: [egui::Key; TILES] = {
+const KEYS: [egui::Key; 9] = {
     use egui::Key::*;
     [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9]
 };
@@ -42,8 +41,8 @@ fn play(target: &Target, active: bool) -> Action {
 }
 
 impl App {
-    /// The tiles: Listen again's first cards with their pins, explicit songs left out
-    /// while those are hidden.
+    /// The tiles: Listen again's cards with their pins, explicit songs left out while
+    /// those are hidden.
     fn speed_dial(&self) -> Vec<(&Card, Option<&Dial>)> {
         let Some(s) = self.home.as_ref().and_then(|h| h.shelves.iter().find(|s| s.own)) else { return vec![] };
         let ShelfKind::Cards(cards) = &s.kind else { return vec![] };
@@ -52,7 +51,6 @@ impl App {
             .enumerate()
             .filter(|(_, c)| !matches!(&c.target, Target::Song(t) if self.hide_explicit && t.explicit))
             .map(|(i, c)| (c, s.dials.get(i).and_then(Option::as_ref)))
-            .take(TILES)
             .collect()
     }
 
@@ -136,33 +134,40 @@ pub(super) fn list_key(id: &str) -> DialKey {
     DialKey::List(id.strip_prefix("VL").unwrap_or(id).to_owned())
 }
 
-/// Home's Speed dial: three rows of three tiles, each its cover with its name on it.
+/// Home's Speed dial: two rows of square tiles filling the width, each its cover with its
+/// name on it. It arrives as one, not tile by tile: a cascade over a grid read as slow.
 pub(super) fn grid(app: &mut App, ui: &mut Ui, title: &str) {
+    const ROWS: usize = 2;
+    const GAP: f32 = 12.0;
+    /// About this wide; the tiles stretch from there to fill the row.
+    const AIM: f32 = 180.0;
     let tiles = app.speed_dial();
     if tiles.is_empty() {
         return;
     }
+    let w = ui.available_width();
+    let cols = (((w + GAP) / (AIM + GAP)).round() as usize).max(3);
+    let side = (w - (cols - 1) as f32 * GAP) / cols as f32;
     let mut acts = Vec::new();
     let g = arrive::group(ui, "speed-dial");
     arrive::item(ui, g, 0, 10.0, |ui| widgets::shelf_header(ui, title, None, None, None));
-    let gap = 12.0;
-    let side = ((ui.available_width() - 2.0 * gap) / 3.0).min(170.0);
-    for (r, row) in tiles.chunks(3).enumerate() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (k, (c, dial)) in row.iter().enumerate() {
-                let n = r * 3 + k;
-                let liked = matches!(&c.target, Target::Song(t) if app.liked.contains(&t.id));
-                arrive::item(ui, g, 1 + n, 12.0, |ui| tile(ui, c, dial.is_some_and(|d| d.pinned), n, side, liked, &mut acts));
-            }
-        });
-        ui.add_space(gap - ui.spacing().item_spacing.y);
-    }
+    arrive::item(ui, g, 1, 12.0, |ui| {
+        for (r, row) in tiles.chunks(cols).take(ROWS).enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for (k, (c, dial)) in row.iter().enumerate() {
+                    let liked = matches!(&c.target, Target::Song(t) if app.liked.contains(&t.id));
+                    tile(ui, c, dial.is_some_and(|d| d.pinned), r * cols + k, side, liked, &mut acts);
+                }
+            });
+            ui.add_space(GAP - ui.spacing().item_spacing.y);
+        }
+    });
     app.actions.extend(acts);
 }
 
-/// One tile: a click plays it, a right-click opens its card menu. Hovered, its key shows
-/// in the corner; pinned, a pin does in the other.
+/// One tile, the `n`th: a click plays it, a right-click opens its card menu. Hovered, its
+/// key (1–9) shows in the corner; pinned, a pin does in the other.
 fn tile(ui: &mut Ui, c: &Card, pinned: bool, n: usize, side: f32, liked: bool, acts: &mut Vec<Action>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -191,7 +196,7 @@ fn tile(ui: &mut Ui, c: &Card, pinned: bool, n: usize, side: f32, liked: bool, a
         ui.painter().circle_filled(rect.center(), 18.0, theme::shade(0.55 * a));
         widgets::play_pause_glyph(ui, rect.center(), 11.0, theme::with_alpha(Color32::WHITE, a), active == Some(true));
     }
-    if h > 0.0 {
+    if h > 0.0 && n < KEYS.len() {
         let key = rect.left_top() + vec2(16.0, 16.0);
         ui.painter().circle_filled(key, 10.0, theme::shade(0.55 * h));
         ui.painter().text(key, egui::Align2::CENTER_CENTER, (n + 1).to_string(), theme::semibold(11.0), theme::with_alpha(Color32::WHITE, h));
