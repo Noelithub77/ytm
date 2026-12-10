@@ -9,6 +9,8 @@ mod actions;
 mod arrive;
 mod autoscroll;
 mod bar_swipe;
+#[cfg(test)]
+mod bench;
 mod collections;
 mod colorpick;
 mod comments;
@@ -78,7 +80,7 @@ use dev::{dev_screenshot, dev_var};
 use dialogs::text_field;
 pub use queue::Repeat;
 
-#[derive(Clone, PartialEq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Page {
     Home,
     Explore,
@@ -98,7 +100,7 @@ pub enum Page {
     Jam,
 }
 
-#[derive(Clone, Copy, PartialEq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LibTab {
     Playlists,
     /// Every song saved to the library (`LIBRARY_SONGS`), as the website's Songs.
@@ -612,6 +614,13 @@ pub struct App {
     history_due: Option<f64>,
     /// The Charts page's top 100s.
     charts: Option<crate::ytm::TopCharts>,
+    /// Per-page stale-while-revalidate freshness & first-shown tracking.
+    fresh: page_store::PagesFresh,
+    /// User's custom drag-and-drop order for Speed dial tiles (persisted).
+    speed_dial_order: Vec<String>,
+    /// Cached Speed dial pins published to egui temp data only when Home/pins change.
+    dials_cache: speed_dial::Dials,
+    dials_dirty: bool,
     uploads: Option<Vec<Track>>,
     /// Library › Downloads, read from the download index when the tab opens.
     downloads: Option<Vec<Track>>,
@@ -1094,7 +1103,10 @@ impl App {
         let show_comments = get("comments").is_some_and(|v| v == "1");
         crate::ytm::set_podcasts(show_podcasts);
         // Load 1, which Home waits for (`home_load`).
+        let launch_now = std::time::Instant::now();
+        let mut fresh = page_store::PagesFresh::default();
         backend.request_load(Req::Home(None), 1);
+        fresh.home.mark_started(launch_now);
         let start_choice = start_choice(&get("start_page").unwrap_or_default());
         let start = start_page(&start_choice, logged_in, show_podcasts);
         // Opening on the Library asks for it below, as visiting the page does.
@@ -1102,16 +1114,23 @@ impl App {
         if logged_in {
             if !start_asks_library {
                 backend.request(Req::Library);
+                fresh.library.mark_started(launch_now);
             }
             backend.request(Req::Account);
             backend.warm_signed_in();
             backend.request(Req::History { warm: true });
+            fresh.history.mark_started(launch_now);
         }
-        // Ahead of a visit, so Alt+G and the sidebar open on this session's charts.
+        // Ahead of a visit, so C and the sidebar open on this session's charts.
         backend.request(Req::Charts { warm: true });
-        // Last launch's, shown until those arrive.
+        fresh.charts.mark_started(launch_now);
+        // Last launch's, shown until those arrive (stale-while-revalidate).
         let saved_history = logged_in.then(|| page_store::load(backend.data_dir(), page_store::HISTORY)).flatten();
         let saved_charts = page_store::load(backend.data_dir(), page_store::CHARTS);
+        let saved_library = logged_in.then(|| page_store::load(backend.data_dir(), page_store::LIBRARY)).flatten();
+        let saved_explore = page_store::load::<page_store::LocaleCache<Explore>>(backend.data_dir(), page_store::EXPLORE)
+            .filter(|c| c.hl == locale.hl && c.gl == locale.gl)
+            .map(|c| c.data);
         let transfer_handle = {
             let b = backend.clone();
             crate::transfer::Transfer::new(backend.data_dir(), Arc::new(move || b.wake()))
@@ -1182,7 +1201,7 @@ impl App {
             suggest_due: None,
             home: None,
             home_loading: true,
-            explore: None,
+            explore: saved_explore,
             mood: None,
             search: None,
             search_scope: Default::default(),
@@ -1192,11 +1211,15 @@ impl App {
             sorting: HashMap::new(),
             artist: None,
             subscriptions: actions::Subscriptions::default(),
-            library: None,
+            library: saved_library,
             library_requested: std::time::Instant::now(),
             history: saved_history,
             history_due: None,
             charts: saved_charts,
+            fresh,
+            speed_dial_order: get("speed_dial_order").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            dials_cache: None,
+            dials_dirty: true,
             uploads: None,
             downloads: None,
             downloads_seen: 0,
@@ -1649,7 +1672,7 @@ impl App {
             }
         }
         let changed = self.page_changed;
-        self.page_loaded();
+        self.load_page(true);
         self.page_changed = changed;
     }
 
@@ -1663,12 +1686,15 @@ impl App {
         self.suggest_sel = None;
     }
 
-    /// Start the page transition and (re)load the page's data. Every page refreshes on
-    /// each visit (things change outside the app: likes, other devices, new releases),
-    /// showing the cached copy meanwhile.
+    /// Navigate to the current page using stale-while-revalidate caching: cached content
+    /// displays immediately with zero animation replay on revisits, and a background fetch
+    /// only fires when the page is empty or past its freshness window.
     fn page_loaded(&mut self) {
+        self.load_page(false);
+    }
+
+    fn load_page(&mut self, force: bool) {
         self.offline_play_pending = None;
-        self.page_changed = -1.0; // stamped with the frame time on the next pass
         // Its marker was over the page that went.
         self.autoscroll.cancel();
         // A page asked for afresh checks whether it's back soon again.
@@ -1686,23 +1712,86 @@ impl App {
         if let Some(id) = self.page_list().map(str::to_owned) {
             self.lists.move_to_front(&id);
         }
+        // The spinner is only for a page with nothing to show yet.
+        let cached = match &self.page {
+            Page::Home => self.home.as_ref().is_some_and(|h| !h.shelves.is_empty()),
+            Page::Explore => self.explore.is_some(),
+            Page::Mood(p) => self.mood.as_ref().is_some_and(|m| &m.params == p),
+            Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
+            Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),
+            Page::Charts => self.charts.is_some(),
+            Page::Library(LibTab::History) => self.history.is_some(),
+            Page::Library(LibTab::Uploads) => self.uploads.is_some(),
+            Page::Library(LibTab::Songs) => self.opened(LIKED_MUSIC).is_some(),
+            Page::Library(LibTab::Saved) => self.opened(LIBRARY_SONGS).is_some(),
+            Page::Library(LibTab::Downloads) => true,
+            Page::Library(_) => self.library.is_some(),
+            _ => false,
+        };
+        // Cached pages (disk cache at launch or memory on revisit) appear immediately at
+        // full opacity with zero flash. Only an empty page animates once when its data lands.
+        if !force {
+            self.page_changed = 0.0;
+        }
+        let now = std::time::Instant::now();
         let req = match &self.page.clone() {
-            Page::Home if !self.home_loading => {
-                self.home_loading = true;
-                self.home_mood = false;
-                Some(Req::Home(None))
+            Page::Home => {
+                let stale_mood = self.home_mood;
+                if !self.home_loading && (stale_mood || self.fresh.home.should_fetch(cached, page_store::TTL_HOME, force, now)) {
+                    self.home_loading = true;
+                    self.home_mood = false;
+                    self.fresh.home.mark_started(now);
+                    Some(Req::Home(None))
+                } else {
+                    None
+                }
             }
-            Page::Explore => Some(Req::Explore(self.preferred_artist_ids())),
-            Page::Mood(p) if self.mood.as_ref().is_none_or(|m| &m.params != p) => Some(Req::Mood(p.clone())),
+            Page::Explore => {
+                if self.fresh.explore.should_fetch(cached, page_store::TTL_EXPLORE, force, now) {
+                    self.fresh.explore.mark_started(now);
+                    Some(Req::Explore(self.preferred_artist_ids()))
+                } else {
+                    None
+                }
+            }
+            Page::Mood(p) if force || self.mood.as_ref().is_none_or(|m| &m.params != p) => Some(Req::Mood(p.clone())),
             Page::Search(q) if self.search.as_ref().is_none_or(|s| &s.query != q) => Some(self.search_req(q)),
             Page::Album(id) | Page::Playlist(id) => {
                 self.visit_list(id, matches!(self.page, Page::Album(_)));
                 None
             }
-            Page::Artist(id) => Some(Req::Artist(id.clone())),
-            Page::Charts => Some(Req::Charts { warm: false }),
-            Page::Library(LibTab::History) if self.logged_in => Some(Req::History { warm: false }),
-            Page::Library(LibTab::Uploads) if self.logged_in => Some(Req::Uploads),
+            Page::Artist(id) => {
+                if self.fresh.artist(id).should_fetch(cached, page_store::TTL_ARTIST, force, now) {
+                    self.fresh.artist(id).mark_started(now);
+                    Some(Req::Artist(id.clone()))
+                } else {
+                    None
+                }
+            }
+            Page::Charts => {
+                if self.fresh.charts.should_fetch(cached, page_store::TTL_CHARTS, force, now) {
+                    self.fresh.charts.mark_started(now);
+                    Some(Req::Charts { warm: cached && !force })
+                } else {
+                    None
+                }
+            }
+            Page::Library(LibTab::History) if self.logged_in => {
+                if self.fresh.history.should_fetch(cached, page_store::TTL_HISTORY, force, now) {
+                    self.fresh.history.mark_started(now);
+                    Some(Req::History { warm: cached && !force })
+                } else {
+                    None
+                }
+            }
+            Page::Library(LibTab::Uploads) if self.logged_in => {
+                if self.fresh.uploads.should_fetch(cached, page_store::TTL_UPLOADS, force, now) {
+                    self.fresh.uploads.mark_started(now);
+                    Some(Req::Uploads)
+                } else {
+                    None
+                }
+            }
             Page::Library(LibTab::Songs) => {
                 if self.logged_in {
                     self.visit_list(LIKED_MUSIC, false);
@@ -1721,24 +1810,15 @@ impl App {
                 self.all_downloaded.clear();
                 None
             }
-            Page::Library(_) if self.logged_in => Some(Req::Library),
+            Page::Library(_) if self.logged_in => {
+                if self.fresh.library.should_fetch(cached, page_store::TTL_LIBRARY, force, now) {
+                    self.fresh.library.mark_started(now);
+                    Some(Req::Library)
+                } else {
+                    None
+                }
+            }
             _ => None,
-        };
-        // The spinner is only for a page with nothing to show yet.
-        let cached = match &self.page {
-            Page::Home => self.home.is_some(),
-            Page::Explore => self.explore.is_some(),
-            Page::Mood(p) => self.mood.as_ref().is_some_and(|m| &m.params == p),
-            Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
-            Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),
-            Page::Charts => self.charts.is_some(),
-            Page::Library(LibTab::History) => self.history.is_some(),
-            Page::Library(LibTab::Uploads) => self.uploads.is_some(),
-            Page::Library(LibTab::Songs) => self.opened(LIKED_MUSIC).is_some(),
-            Page::Library(LibTab::Saved) => self.opened(LIBRARY_SONGS).is_some(),
-            Page::Library(LibTab::Downloads) => true,
-            Page::Library(_) => self.library.is_some(),
-            _ => false,
         };
         let coming = self.page_list().is_some_and(|id| self.lists.loading(id));
         self.loading = (req.is_some() || coming) && !cached;
@@ -2221,13 +2301,16 @@ impl eframe::App for App {
             self.chrome_applied = Some(String::new());
         }
         // With the lyrics look picked from another theme, whose font may be another too.
-        let chrome = format!("{}|{}", look.id, self.lyric_prefs.look.as_deref().unwrap_or_default());
-        if self.chrome_applied.as_deref() != Some(chrome.as_str()) {
+        let lyric_look = self.lyric_prefs.look.as_deref().unwrap_or_default();
+        let chrome_matches = self.chrome_applied.as_deref().is_some_and(|applied| {
+            applied.split_once('|').is_some_and(|(id, l)| id == look.id && l == lyric_look)
+        });
+        if !chrome_matches {
             if self.chrome_applied.is_none() {
                 ctx.add_texture_loader(Arc::new(crate::images::Textures::default()));
             }
             theme::apply_chrome(&ctx, look, self.lyric_prefs.style(look));
-            self.chrome_applied = Some(chrome);
+            self.chrome_applied = Some(format!("{}|{lyric_look}", look.id));
         }
         let accent = self.accent_color();
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
@@ -2620,6 +2703,7 @@ impl eframe::App for App {
         self.rating_settings.save(storage);
         storage.set_string("list_sorts", serde_json::to_string(&self.find.sorts).unwrap_or_default());
         storage.set_string("pinned_playlists", serde_json::to_string(&self.pinned).unwrap_or_default());
+        storage.set_string("speed_dial_order", serde_json::to_string(&self.speed_dial_order).unwrap_or_default());
         storage.set_string("podcasts", b(self.show_podcasts));
         storage.set_string("comments", b(self.show_comments));
         storage.set_string("restricted_mode", b(self.restricted_mode));

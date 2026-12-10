@@ -249,9 +249,17 @@ impl GalleyCache {
     /// Must be called once per frame to clear the [`Galley`] cache.
     pub fn flush_cache(&mut self) {
         let current_generation = self.generation;
+        // ytm-rs: keep recently laid-out galleys across page switches and scroll-backs
+        // instead of discarding every off-screen string after 1 frame. `FontsImpl` still
+        // calls `galley_caches.clear()` on any font/DPI/atlas reset.
+        const KEEP_PASSES: u32 = 600;
+        const MAX_CACHED: usize = 2048;
         self.cache.retain(|_key, cached| {
-            cached.last_used == current_generation // only keep those that were used this frame
+            current_generation.wrapping_sub(cached.last_used) <= KEEP_PASSES
         });
+        if self.cache.len() > MAX_CACHED {
+            self.cache.retain(|_key, cached| cached.last_used == current_generation);
+        }
         self.generation = self.generation.wrapping_add(1);
     }
 }

@@ -11,14 +11,13 @@ use egui::{Id, Rect, Shape, Ui, vec2};
 use crate::theme;
 
 /// One item's own fade, and how far apart two items of a group start, before
-/// [`theme::motion`] (written at the app's usual speed, these run 0.56 s and 45 ms).
-const FADE: f64 = 0.86;
-const STEP: f64 = 0.07;
+/// [`theme::motion`] (at default speed, ~195 ms fade and ~14 ms step).
+const FADE: f64 = 0.30;
+const STEP: f64 = 0.022;
 /// Past this many, items come in with the last: a long list doesn't keep arriving.
-const MAX_SEQ: usize = 14;
-/// A theme's slow fades slow the cascade, up to this much: a shelf still settles in
-/// under two seconds.
-const SLOWEST: f64 = 1.5;
+const MAX_SEQ: usize = 8;
+/// A theme's slow fades slow the cascade, up to this much.
+const SLOWEST: f64 = 1.25;
 
 /// [`theme::motion`], as far as the cascade follows it: a slow theme is capped first, so
 /// Animation speed still shortens it from there.
@@ -38,8 +37,8 @@ fn shown_id() -> Id {
     Id::unique("arrive-shown")
 }
 
-/// Once a frame, before the page: the time it was navigated to. A new one starts every
-/// group over.
+/// Once a frame, before the page: the time it was navigated to (`0.0` when revisiting a
+/// cached page, which skips the entrance cascade completely).
 pub fn page(ctx: &egui::Context, changed: f64) {
     ctx.data_mut(|d| {
         let s = d.get_temp_mut_or_default::<Shown>(shown_id());
@@ -50,22 +49,35 @@ pub fn page(ctx: &egui::Context, changed: f64) {
 }
 
 /// A group of items about to be laid out where `ui`'s cursor is: when it first came into
-/// view, None while it hasn't (what's laid out off screen isn't seen arriving).
+/// view, None while it hasn't, or when revisiting a cached page (`page == 0.0`), or once
+/// the page's initial entrance window has passed (so background SWR updates never flash).
 pub fn group(ui: &Ui, key: impl Hash + std::fmt::Debug) -> Option<f64> {
     // Off: nothing arrives, it's there.
     if crate::theme::anim_off() {
         return None;
     }
     let id = Id::unique("arrive").with(key);
-    let at = ui.ctx().data(|d| d.get_temp::<Shown>(shown_id()).and_then(|s| s.groups.get(&id).copied()));
+    let (page_at, at) = ui.ctx().data(|d| {
+        d.get_temp::<Shown>(shown_id())
+            .map_or((0.0, None), |s| (s.page, s.groups.get(&id).copied()))
+    });
+    // Cached revisit: never replay arrival animations.
+    if page_at <= 0.0 {
+        return None;
+    }
     if at.is_some() {
         return at;
+    }
+    let now = ui.input(|i| i.time);
+    // Past the initial page entrance window: e.g. a background SWR refresh replacing
+    // shelves on Home shouldn't fade/flash newly arrived shelves in from invisible.
+    if now - page_at > 0.45 * speed() {
+        return None;
     }
     let top = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width().max(1.0), 24.0));
     if !ui.is_rect_visible(top) {
         return None;
     }
-    let now = ui.input(|i| i.time);
     ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Shown>(shown_id()).groups.insert(id, now));
     Some(now)
 }
@@ -107,7 +119,7 @@ pub fn item<R>(ui: &mut Ui, since: Option<f64>, seq: usize, rise: f32, add: impl
     // drawn down, the clip ends up where it was, and nothing shows past the page.
     let (clip, opacity) = (ui.clip_rect(), ui.opacity());
     ui.set_clip_rect(clip.translate(vec2(0.0, -dy)));
-    ui.multiply_opacity(smoothstep(0.0, 0.85, p));
+    ui.multiply_opacity(0.70 + 0.30 * smoothstep(0.0, 0.85, p));
     let out = add(ui);
     ui.set_clip_rect(clip);
     ui.set_opacity(opacity);

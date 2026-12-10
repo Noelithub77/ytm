@@ -266,7 +266,11 @@ fn main() -> eframe::Result {
             let (resp_tx, resp_rx) = unbounded();
             let backend = backend::Backend::new(data_dir, resp_tx, audio.clone(), Arc::new(wake))?;
 
+            // egui tries image loaders in reverse registration order, so AsyncImages goes
+            // AFTER egui_extras to decode HTTP and song-cover:// thumbnails off the UI thread
+            // while bundled bytes:// previews fall through to egui_extras.
             egui_extras::install_image_loaders(&ctx);
+            ctx.add_image_loader(Arc::new(images::AsyncImages::new(backend.clone())));
             ctx.add_bytes_loader(Arc::new(images::HttpImages::new(backend.clone())));
 
             // Which GL driver this is, for reports of drawing problems (Windows on ARM runs

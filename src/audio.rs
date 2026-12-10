@@ -566,6 +566,14 @@ pub struct AudioHandle {
     pub status: Arc<AudioStatus>,
 }
 
+#[cfg(test)]
+impl AudioHandle {
+    pub fn dummy() -> Self {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        Self { tx, status: Arc::new(AudioStatus::default()) }
+    }
+}
+
 impl AudioHandle {
     pub fn send(&self, cmd: AudioCmd) {
         let _ = self.tx.send(cmd);

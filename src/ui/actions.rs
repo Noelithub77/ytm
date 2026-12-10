@@ -675,19 +675,41 @@ impl App {
         // palette is in front of the player.
         let covered = self.palette.is_open() || dialog_open || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some();
         if !typing && !covered {
-            let seeks: Vec<(bool, bool)> = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|e| match e {
+            let (seeks, up, down) = ctx.input(|i| {
+                let mut seeks = Vec::new();
+                let mut up = false;
+                let mut down = false;
+                for e in &i.events {
+                    match e {
                         egui::Event::Key { key: key @ (egui::Key::ArrowLeft | egui::Key::ArrowRight), pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
-                            Some((*key == egui::Key::ArrowLeft, *repeat))
+                            seeks.push((*key == egui::Key::ArrowLeft, *repeat));
                         }
-                        _ => None,
-                    })
-                    .collect()
+                        egui::Event::Key { key: egui::Key::ArrowUp, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() => {
+                            up = true;
+                        }
+                        egui::Event::Key { key: egui::Key::ArrowDown, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() => {
+                            down = true;
+                        }
+                        _ => {}
+                    }
+                }
+                (seeks, up, down)
             });
             for (back, repeat) in seeks {
                 self.seek_by_key(ctx, back, repeat);
+            }
+            if !self.mini.busy() {
+                if up && self.current().is_some() {
+                    if self.np_open && self.fullscreen {
+                        self.set_fullscreen(ctx, false);
+                    }
+                    self.np_open = !self.np_open;
+                } else if down {
+                    if self.fullscreen {
+                        self.set_fullscreen(ctx, false);
+                    }
+                    self.np_open = false;
+                }
             }
         }
         if undo && self.undo.is_some() {
@@ -732,7 +754,7 @@ impl App {
         }
         // A menu or dialog that's open takes this Esc for itself.
         if esc && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.top_modal_layer()).is_none() {
-            if self.row_drag.take().is_some() {
+            if self.row_drag.take().is_some() || super::speed_dial::cancel_drag(ctx) {
                 // Just the drag.
             } else if self.fullscreen {
                 self.set_fullscreen(ctx, false);
@@ -774,6 +796,8 @@ impl App {
                 Some(at.map_or(TABS.len() - 1, |n| (n + TABS.len() - 1) % TABS.len()))
             } else if i.consume_key(Modifiers::CTRL, Key::Tab) {
                 Some(at.map_or(0, |n| (n + 1) % TABS.len()))
+            } else if pressed(i, Key::E) {
+                Some(1)
             } else {
                 PAGE_KEYS.iter().position(|(k, _)| pressed(i, *k))
             }

@@ -143,6 +143,7 @@ impl App {
             self.skip_streak = 0;
             // YouTube lists a play once its first watch time is in.
             if self.logged_in {
+                self.fresh.history.invalidate();
                 self.history_due = Some(now + HISTORY_AFTER_PLAY);
             }
             self.prefetch_next();
@@ -164,6 +165,7 @@ impl App {
         if self.history_due.is_some_and(|d| now >= d) {
             self.history_due = None;
             if self.logged_in {
+                self.fresh.history.mark_started(std::time::Instant::now());
                 self.backend.request(Req::History { warm: true });
             }
         }
@@ -240,8 +242,17 @@ impl App {
                 }
             }
             Resp::Explore(e) => {
+                let was_empty = self.explore.is_none();
+                let cache = super::page_store::LocaleCache { hl: self.locale.hl.to_owned(), gl: self.locale.gl.to_owned(), data: e.clone() };
+                super::page_store::store(self.backend.data_dir(), super::page_store::EXPLORE, Some(&cache));
                 self.explore = Some(e);
-                self.loading = false;
+                self.fresh.explore.mark_fresh(std::time::Instant::now());
+                if self.page == Page::Explore {
+                    self.loading = false;
+                    if was_empty {
+                        self.page_changed = -1.0;
+                    }
+                }
             }
             Resp::Mood(m) => {
                 if self.page == Page::Mood(m.params.clone()) {
@@ -332,8 +343,13 @@ impl App {
                 if matches!(&self.page, Page::Artist(id) if *id != a.id) {
                     return;
                 }
+                let was_empty = self.artist.as_ref().is_none_or(|cur| cur.id != a.id);
+                self.fresh.artist(&a.id).mark_fresh(std::time::Instant::now());
                 if self.page == Page::Artist(a.id.clone()) {
                     self.loading = false;
+                    if was_empty {
+                        self.page_changed = -1.0;
+                    }
                 }
                 // Asked for before a subscribe here was answered, it can be from before that.
                 if let Some(channel) = &a.channel_id {
@@ -367,35 +383,61 @@ impl App {
                 }).collect();
                 // One deleted here, waiting on its Undo, stays out.
                 l.playlists.retain(|c| !matches!(&c.target, Target::Playlist(p) if self.deleting_soon(p)));
+                let was_empty = self.library.is_none();
+                if self.logged_in {
+                    super::page_store::store(self.backend.data_dir(), super::page_store::LIBRARY, Some(&l));
+                }
                 self.library = Some(l);
+                self.fresh.library.mark_fresh(std::time::Instant::now());
                 for id in edited {
                     self.sync_card_count(&id);
                 }
-                self.loading = false;
+                if matches!(self.page, Page::Library(LibTab::Playlists | LibTab::Albums | LibTab::Artists | LibTab::Podcasts)) {
+                    self.loading = false;
+                    if was_empty {
+                        self.page_changed = -1.0;
+                    }
+                }
             }
             Resp::History(h) => {
+                let was_empty = self.history.is_none();
                 super::page_store::store(self.backend.data_dir(), super::page_store::HISTORY, Some(&h));
                 self.history = Some(h);
+                self.fresh.history.mark_fresh(std::time::Instant::now());
                 // Asked for ahead of a visit too: only its own page stops waiting.
                 if self.page == Page::Library(LibTab::History) {
                     self.loading = false;
+                    if was_empty {
+                        self.page_changed = -1.0;
+                    }
                 }
             }
             Resp::Charts(c) => {
+                let was_empty = self.charts.is_none();
                 super::page_store::store(self.backend.data_dir(), super::page_store::CHARTS, Some(&c));
                 self.charts = Some(c);
+                self.fresh.charts.mark_fresh(std::time::Instant::now());
                 if self.page == Page::Charts {
                     self.loading = false;
+                    if was_empty {
+                        self.page_changed = -1.0;
+                    }
                 }
             }
             Resp::UploadDeleted(t) => {
                 self.uploads = Some(t);
+                self.fresh.uploads.mark_fresh(std::time::Instant::now());
                 self.toast(crate::tr!("status-upload-deleted"));
             }
             Resp::Uploads(t) => {
+                let was_empty = self.uploads.is_none();
                 self.uploads = Some(t);
+                self.fresh.uploads.mark_fresh(std::time::Instant::now());
                 if self.page == Page::Library(LibTab::Uploads) {
                     self.loading = false;
+                    if was_empty {
+                        self.page_changed = -1.0;
+                    }
                 }
             }
             Resp::Downloaded { title, path } => {
@@ -890,6 +932,7 @@ impl App {
 
     /// The home feed, replacing the one shown.
     fn on_home(&mut self, page: HomePage) {
+        let was_empty = self.home.as_ref().is_none_or(|h| h.shelves.is_empty());
         // Until the account menu answers (Req::Account).
         if self.account_avatar.is_none() {
             self.account_avatar = page.shelves.iter().find(|s| s.own).and_then(|s| s.strap_thumb.clone());
@@ -907,9 +950,18 @@ impl App {
             picks_loading: false,
             picks_expanded: false,
         });
+        self.invalidate_dials();
         self.home_loading = false;
+        if !self.home_mood && !self.home.as_ref().is_some_and(|h| h.chips.iter().any(|c| c.selected)) {
+            self.fresh.home.mark_fresh(std::time::Instant::now());
+        } else {
+            self.fresh.home.mark_done();
+        }
         if self.page == Page::Home {
             self.loading = false;
+            if was_empty && self.home.as_ref().is_some_and(|h| !h.shelves.is_empty()) {
+                self.page_changed = -1.0;
+            }
         }
         // Kept for the next launch, unless a mood filters it.
         if let Some(h) = self.home.as_ref().filter(|h| !self.home_mood && !h.shelves.is_empty() && !h.chips.iter().any(|c| c.selected)) {
@@ -1143,8 +1195,11 @@ impl App {
         self.account_avatar = None;
         self.sidebar_cache = None;
         self.library = None;
+        super::page_store::store::<crate::backend::Library>(self.backend.data_dir(), super::page_store::LIBRARY, None);
         self.history = None;
         super::page_store::store::<Vec<Track>>(self.backend.data_dir(), super::page_store::HISTORY, None);
+        self.fresh.invalidate_account();
+        self.invalidate_dials();
         self.uploads = None;
         self.scoped.clear();
         // Whether it's subscribed is this account's (or channel's) to say.
@@ -1189,6 +1244,7 @@ impl App {
             self.backend.request(Req::Account);
             // Its page, if open, asked for it already.
             if self.page != Page::Library(LibTab::History) {
+                self.fresh.history.mark_started(std::time::Instant::now());
                 self.backend.request(Req::History { warm: true });
             }
         }
@@ -1222,6 +1278,10 @@ impl App {
         }
         if home {
             self.home_loading = false;
+            self.fresh.home.mark_done();
+        }
+        if page {
+            self.fresh.clear_in_flight();
         }
         if let Some(h) = &mut self.home {
             h.loading_more = None;

@@ -19,17 +19,22 @@ use crate::ytm::{ChartMove, Scope, TopChart};
 const CARD: f32 = 180.0;
 
 pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
-    arrive::page(ui.ctx(), app.page_changed);
-    let t = if theme::anim_off() { 1.0 } else { theme::ease_out(((now - app.page_changed) / theme::secs(0.32)) as f32) };
-    let rise = app.look().app.page_rise_px * (1.0 - t);
-    if rise > 0.0 {
-        ui.add_space(rise);
+    // Stamp immediately so a navigation triggered during this frame (e.g. keyboard
+    // shortcuts) never renders one frame at 100% and then flashes down on the next frame.
+    if app.page_changed < 0.0 {
+        app.page_changed = now;
     }
+    arrive::page(ui.ctx(), app.page_changed);
+    let t = if theme::anim_off() || app.page_changed == 0.0 {
+        1.0
+    } else {
+        theme::ease_out(((now - app.page_changed) / theme::secs(0.11)) as f32)
+    };
     if t < 1.0 {
         // The fade-in finishes even when nothing else is drawing frames.
         ui.ctx().request_repaint();
+        ui.set_opacity(0.70 + 0.30 * t);
     }
-    ui.set_opacity(0.15 + 0.85 * t);
     let page = app.page.clone();
     let insets = app.page_insets;
     if page == Page::Home && app.look().app.scrollbar_home_hidden {
@@ -47,7 +52,7 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
     }
     let out = area.show(ui, |ui| {
         ui.set_max_width((ui.available_width() - 20.0).max(0.0));
-        ui.add_space(18.0 * (1.0 - t) + insets[0]);
+        ui.add_space(insets[0]);
         match &page {
             Page::Home => home(app, ui, now),
             Page::Explore => explore(app, ui, now),
@@ -153,7 +158,26 @@ fn placeholder(app: &mut App, ui: &mut Ui, now: f64, rows: usize, card: f32) {
             app.refresh();
         }
     } else {
-        widgets::skeleton(ui, now, rows, card);
+        // Suppress skeleton boxes for the first 120 ms so fast responses never flash gray placeholders.
+        let id = ui.scope_id().with(("skel-since", &app.page));
+        let since = ui.ctx().data_mut(|d| {
+            let prev = d.get_temp::<(f64, f64)>(id);
+            match prev {
+                Some((start, last)) if now - last < 0.5 => {
+                    d.insert_temp(id, (start, now));
+                    start
+                }
+                _ => {
+                    d.insert_temp(id, (now, now));
+                    now
+                }
+            }
+        });
+        if now - since >= 0.12 {
+            widgets::skeleton(ui, now, rows, card);
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((0.12 - (now - since)).max(0.016)));
+        }
     }
 }
 
@@ -742,9 +766,10 @@ fn chart_list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, chart: &TopChar
     ui.push_id(&chart.country, |ui| {
         let swap = chart_header(ui, &chart_name(chart), next);
         ui.add_space(8.0);
-        let shown: Vec<usize> = (0..chart.tracks.len()).filter(|&i| rows.shows(&chart.tracks[i])).collect();
-        widgets::visible_rows(ui, shown.len(), |ui, k| {
-            let i = shown[k];
+        let shown: Option<Vec<usize>> = rows.hide_explicit.then(|| (0..chart.tracks.len()).filter(|&i| rows.shows(&chart.tracks[i])).collect());
+        let len = shown.as_ref().map_or(chart.tracks.len(), Vec::len);
+        widgets::visible_rows(ui, len, |ui, k| {
+            let i = shown.as_ref().map_or(k, |s| s[k]);
             let t = &chart.tracks[i];
             ui.push_id(&t.id, |ui| {
                 ui.horizontal(|ui| {

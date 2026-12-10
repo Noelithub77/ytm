@@ -267,9 +267,13 @@ impl App {
             keep.push(id.clone());
         }
         let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        let was_empty = self.lists.get(&id).is_none();
         let Some(arrival) = self.lists.arrived(load, c, more, &keep) else { return };
         if self.page_list() == Some(id.as_str()) {
             self.loading = false;
+            if was_empty {
+                self.page_changed = -1.0;
+            }
         }
         if id == LIKED_MUSIC
             && let Some(o) = self.lists.get(LIKED_MUSIC)
@@ -505,7 +509,9 @@ impl App {
     }
 
     pub(super) fn request_library(&mut self) {
-        self.library_requested = std::time::Instant::now();
+        let now = std::time::Instant::now();
+        self.library_requested = now;
+        self.fresh.library.mark_started(now);
         self.backend.request(Req::Library);
     }
 

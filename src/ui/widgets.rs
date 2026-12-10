@@ -375,32 +375,41 @@ pub fn linked_text(
     let rect = Rect::from_min_size(pos, g.size());
     // Names are found in the text as shown: right-to-left text is reordered, its names
     // with it, and they no longer come in reading order.
-    let shown = g.job.text.clone();
-    let rtl = crate::bidi::has_rtl(text);
-    let mut search_from = 0;
-    for (i, l) in links.iter().enumerate() {
-        let Some(id) = &l.id else { continue };
-        let name = crate::bidi::visual(&l.name);
-        let from = if rtl { 0 } else { search_from };
-        let Some(off) = shown[from..].find(name.as_ref()) else { continue };
-        let start = from + off;
-        let end = start + name.len();
-        search_from = end;
-        let c0 = shown[..start].chars().count();
-        let c1 = shown[..end].chars().count();
-        let x0 = g.pos_from_cursor(egui::text::CCursor::new(c0)).min.x;
-        let x1 = g.pos_from_cursor(egui::text::CCursor::new(c1)).min.x;
-        if x1 - x0 < 2.0 {
-            continue; // truncated away
-        }
-        let r = Rect::from_min_max(pos2(pos.x + x0, rect.top()), pos2(pos.x + x1, rect.bottom()));
-        let resp = ui.interact(r, ui.scope_id().with(("artist-link", text, i, pos.x as i32, pos.y as i32)), Sense::click());
-        let resp = named(resp, &l.name).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.hovered() {
-            ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.0, color));
-        }
-        if resp.clicked() {
-            acts.push(Action::Open(Target::Artist(id.clone())));
+    let shown = g.job.text.as_str();
+    let has_links = links.iter().any(|l| l.id.is_some());
+    if has_links {
+        let rtl = crate::bidi::has_rtl(text);
+        let mut search_from = 0;
+        for (i, l) in links.iter().enumerate() {
+            let Some(id) = &l.id else { continue };
+            let visual;
+            let name = if rtl {
+                visual = crate::bidi::visual(&l.name);
+                visual.as_ref()
+            } else {
+                l.name.as_str()
+            };
+            let from = if rtl { 0 } else { search_from };
+            let Some(off) = shown[from..].find(name) else { continue };
+            let start = from + off;
+            let end = start + name.len();
+            search_from = end;
+            let c0 = shown[..start].chars().count();
+            let c1 = shown[..end].chars().count();
+            let x0 = g.pos_from_cursor(egui::text::CCursor::new(c0)).min.x;
+            let x1 = g.pos_from_cursor(egui::text::CCursor::new(c1)).min.x;
+            if x1 - x0 < 2.0 {
+                continue; // truncated away
+            }
+            let r = Rect::from_min_max(pos2(pos.x + x0, rect.top()), pos2(pos.x + x1, rect.bottom()));
+            let resp = ui.interact(r, ui.scope_id().with(("artist-link", text, i, pos.x as i32, pos.y as i32)), Sense::click());
+            let resp = named(resp, &l.name).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() {
+                ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.0, color));
+            }
+            if resp.clicked() {
+                acts.push(Action::Open(Target::Artist(id.clone())));
+            }
         }
     }
     ui.painter().galley(pos, g.clone(), color);
@@ -720,25 +729,36 @@ fn fetch_px(px: u32) -> u32 {
     STEPS.into_iter().find(|&s| s >= px).unwrap_or(1200)
 }
 
-/// The cover URL to paint at `px`: that size once it has loaded, else the size shown
-/// last for the same cover. A cover that changes size (going full screen, resizing the
-/// window) keeps showing instead of blanking until the new size arrives, or for good
-/// if that download fails.
-fn steady_url(ctx: &egui::Context, base: &str, px: u32) -> String {
+/// Resolve the ready texture for `base` at `px` in a single lookup: returns `(url, poll)`
+/// so `cover_px_shown` never hashes/locks `Textures` twice per cover per frame. While a
+/// newly resized cover loads, keeps showing the previously loaded size instead of blanking.
+fn steady_texture(ctx: &egui::Context, base: &str, px: u32, size: Vec2) -> (String, egui::load::TextureLoadResult) {
     let want = sized(base, px);
     let id = egui::Id::unique(("cover-shown", base));
-    let ready = matches!(egui::Image::new(want.as_str()).load_for_size(ctx, Vec2::splat(px as f32)), Ok(egui::load::TexturePoll::Ready { .. }));
-    if ready {
-        ctx.data_mut(|d| d.insert_temp(id, px));
-        return want;
+    let res = egui::Image::new(want.as_str()).load_for_size(ctx, size);
+    if matches!(res, Ok(egui::load::TexturePoll::Ready { .. })) {
+        ctx.data_mut(|d| {
+            if d.get_temp::<u32>(id) != Some(px) {
+                d.insert_temp(id, px);
+            }
+        });
+        return (want, res);
     }
-    match ctx.data(|d| d.get_temp::<u32>(id)) {
-        Some(shown) if shown != px => sized(base, shown),
-        _ => want,
+    if let Some(shown) = ctx.data(|d| d.get_temp::<u32>(id))
+        && shown != px
+    {
+        let fallback = sized(base, shown);
+        let fb_res = egui::Image::new(fallback.as_str()).load_for_size(ctx, size);
+        return (fallback, fb_res);
     }
+    (want, res)
 }
 
-/// Paint a cover image (square-cropped, CDN-resized) with a placeholder underneath.
+fn steady_url(ctx: &egui::Context, base: &str, px: u32) -> String {
+    steady_texture(ctx, base, px, Vec2::splat(px as f32)).0
+}
+
+/// Paint a cover image (square-cropped, CDN-resized) with a placeholder underneath when loading.
 pub fn paint_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32) {
     cover_shown(ui, rect, thumbs, radius, zoom);
 }
@@ -761,8 +781,8 @@ fn cover_px_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32,
         return true;
     }
     let px = fetch_px(px);
-    ui.painter().rect_filled(rect, radius, theme::glass_panel(0.07));
     let Some(t) = pick_thumb(thumbs, px.min(544)) else {
+        ui.painter().rect_filled(rect, radius, theme::glass_panel(0.07));
         icon_at(ui, rect.center(), icon::MUSIC, rect.width() * 0.3, theme::text_faint());
         return false;
     };
@@ -773,8 +793,8 @@ fn cover_px_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32,
         let half = uv.size() / (2.0 * zoom);
         uv = Rect::from_center_size(c, half * 2.0);
     }
-    let url = steady_url(ui.ctx(), &t.url, px);
-    let shown = remote_shown(ui, &url, rect, radius, uv, Color32::WHITE);
+    let (url, poll) = steady_texture(ui.ctx(), &t.url, px, rect.size());
+    let shown = paint_poll(ui, &url, poll, rect, radius, uv, Color32::WHITE, true);
     // A video's thumbnail is listed at most 480 tall, a square of 480 from it: a bigger
     // cover gets YouTube's 720 one once it's there.
     if px > t.height
@@ -890,7 +910,7 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<bool>, a
     if look.card_stroke > 0.0 {
         ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(look.card_stroke)), egui::StrokeKind::Inside);
     }
-    paint_cover(ui, img, &c.thumbs, radius, 1.0 + cl.image_zoom * h * theme::hover_k());
+    paint_cover_px(ui, img, &c.thumbs, radius, 1.0 + cl.image_zoom * h * theme::hover_k(), (width * ui.ctx().pixels_per_point()) as u32);
     if h > 0.0 && !c.round {
         ui.painter().rect_filled(img, radius, theme::shade(cl.image_dim * h));
     }
@@ -1710,7 +1730,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         let img = Rect::from_min_size(pos2(x, cy - rl.thumb_px / 2.0), Vec2::splat(rl.thumb_px));
         let tr = rl.thumb_radius.unwrap_or_else(theme::thumb_radius);
         // A downloaded song whose cover can't be fetched, as offline, shows the one in its file.
-        if !cover_shown(ui, img, &t.thumbs, tr, 1.0 + rl.image_zoom * h) && crate::downloads::is_listed(t) {
+        if !cover_px_shown(ui, img, &t.thumbs, tr, 1.0 + rl.image_zoom * h, (rl.thumb_px * ui.ctx().pixels_per_point()) as u32) && crate::downloads::is_listed(t) {
             paint_remote(ui, &format!("{}{}", crate::images::FILE_COVER, t.id), img, tr, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         }
         if dimmed {
@@ -1745,7 +1765,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         (true, false, true) => (avail * 0.78, Some(x + avail * 0.82), None),
         _ => (avail, None, None),
     };
-    let plays = t.plays.map(|n| crate::tr!("status-plays", count = n, shown = crate::i18n::decimal(&crate::backend::compact(n))));
+    let plays = t.plays.map(plays_label);
     // On light pages the accent is deepened against the page, not the playing row's darker
     // fill: a pale one fell to 2:1 there.
     let title_col = if dimmed {
@@ -1877,6 +1897,34 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     // Right-click anywhere on the row opens the same menu.
     context_popup(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| song_menu(ui, t, None, o.liked, o.remove.as_ref(), o.queue_remove, acts));
     resp
+}
+
+/// Cached localized play-count label so scrolling 30+ chart/album rows per frame doesn't
+/// re-run Fluent formatting for the same numbers every frame.
+fn plays_label(n: u64) -> String {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<(String, HashMap<u64, String>)> = RefCell::new((String::new(), HashMap::new()));
+    }
+    let lang = crate::i18n::current();
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != lang {
+            c.0.clear();
+            c.0.push_str(&lang);
+            c.1.clear();
+        }
+        if let Some(s) = c.1.get(&n) {
+            return s.clone();
+        }
+        if c.1.len() >= 512 {
+            c.1.clear();
+        }
+        let s = crate::tr!("status-plays", count = n, shown = crate::i18n::decimal(&crate::backend::compact(n)));
+        c.1.insert(n, s.clone());
+        s
+    })
 }
 
 /// A time ending at `right`, in even-width digits when the theme has them.
@@ -2275,25 +2323,63 @@ pub fn paint_remote(ui: &Ui, url: &str, rect: Rect, radius: f32, uv: Rect, tint:
 
 /// [`paint_remote`], false when the image couldn't be had.
 fn remote_shown(ui: &Ui, url: &str, rect: Rect, radius: f32, uv: Rect, tint: Color32) -> bool {
-    let fade = 0.22 / f64::from(theme::anim_speed());
+    let poll = egui::Image::new(url).load_for_size(ui.ctx(), rect.size());
+    paint_poll(ui, url, poll, rect, radius, uv, tint, false)
+}
+
+/// Per-URL loading phase for [`paint_poll`], preventing shimmer or alpha-0 flashes when a
+/// cover resolves quickly from local disk cache.
+#[derive(Clone, Copy)]
+enum ImgLoad {
+    /// First frame seen pending (to suppress shimmer for quick <150 ms local hits).
+    Pending(f64),
+    /// Slow network cover fading gently in once decoded.
+    Fading(f64),
+}
+
+/// Paint a cover from an already-queried `TextureLoadResult`. Only paints the translucent
+/// placeholder when the texture isn't opaque yet (saving tessellation and eliminating edge
+/// bleed around opaque rounded covers). Quick disk-cache hits appear immediately at full
+/// opacity with zero shimmer or blank fade frame.
+#[allow(clippy::too_many_arguments)]
+fn paint_poll(
+    ui: &Ui,
+    url: &str,
+    poll: egui::load::TextureLoadResult,
+    rect: Rect,
+    radius: f32,
+    uv: Rect,
+    tint: Color32,
+    with_placeholder: bool,
+) -> bool {
+    const SHIMMER_DELAY: f64 = 0.15;
+    const INSTANT_WINDOW: f64 = 0.12;
+    let fade = 0.08 / f64::from(theme::anim_speed());
     let ctx = ui.ctx();
     let now = ctx.input(|i| i.time);
     let id = egui::Id::unique(("img-fade", url));
-    match egui::Image::new(url).load_for_size(ctx, rect.size()) {
+    match poll {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
-            // Fade only what was seen loading; Some(None) = waiting, Some(Some(t)) = fading since t.
-            let a = match ctx.data(|d| d.get_temp::<Option<f64>>(id)) {
-                Some(Some(t0)) if now - t0 < fade => ((now - t0) / fade) as f32,
-                Some(None) => {
-                    ctx.data_mut(|d| d.insert_temp(id, Some(now)));
-                    0.0
+            let a = match ctx.data(|d| d.get_temp::<ImgLoad>(id)) {
+                Some(ImgLoad::Fading(t0)) if now - t0 < fade => 0.5 + 0.5 * ((now - t0) / fade) as f32,
+                Some(ImgLoad::Pending(since)) if now - since >= INSTANT_WINDOW && !theme::anim_off() => {
+                    ctx.data_mut(|d| d.insert_temp(id, ImgLoad::Fading(now)));
+                    0.5
+                }
+                Some(ImgLoad::Pending(_)) => {
+                    // Resolved rapidly (e.g. local disk cache): show immediately, no flash.
+                    ctx.data_mut(|d| d.insert_temp(id, ImgLoad::Fading(f64::NEG_INFINITY)));
+                    1.0
                 }
                 _ => 1.0,
             };
             if a < 1.0 {
+                if with_placeholder {
+                    ui.painter().rect_filled(rect, radius, theme::glass_panel(0.05));
+                }
                 ctx.request_repaint();
             }
-            let tint = tint.gamma_multiply(theme::ease_out(a));
+            let tint = if a < 1.0 { tint.gamma_multiply(theme::ease_out(a)) } else { tint };
             if crate::preset::active().app.squircle && radius >= 6.0 {
                 paint_squircle_image(ui.painter(), texture.id, rect, radius, uv, tint);
             } else {
@@ -2301,12 +2387,28 @@ fn remote_shown(ui: &Ui, url: &str, rect: Rect, radius: f32, uv: Rect, tint: Col
             }
         }
         Ok(egui::load::TexturePoll::Pending { .. }) => {
-            ctx.data_mut(|d| d.insert_temp::<Option<f64>>(id, None));
-            shimmer_band(ui, rect, radius, now);
-            ctx.request_repaint_after(std::time::Duration::from_millis(66));
+            if with_placeholder {
+                ui.painter().rect_filled(rect, radius, theme::glass_panel(0.05));
+            }
+            let since = match ctx.data(|d| d.get_temp::<ImgLoad>(id)) {
+                Some(ImgLoad::Pending(t0)) => t0,
+                _ => {
+                    ctx.data_mut(|d| d.insert_temp(id, ImgLoad::Pending(now)));
+                    now
+                }
+            };
+            if now - since >= SHIMMER_DELAY {
+                shimmer_band(ui, rect, radius, now);
+                ctx.request_repaint_after(std::time::Duration::from_millis(66));
+            }
         }
         // A failed image keeps its plain placeholder.
-        Err(_) => return false,
+        Err(_) => {
+            if with_placeholder {
+                ui.painter().rect_filled(rect, radius, theme::glass_panel(0.05));
+            }
+            return false;
+        }
     }
     true
 }

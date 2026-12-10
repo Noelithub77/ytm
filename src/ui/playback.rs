@@ -960,9 +960,11 @@ impl App {
         }
         self.search = None;
         self.home_mood = false;
+        self.fresh.home.invalidate();
+        self.fresh.library.invalidate();
         self.request_home(None);
         if self.logged_in {
-            self.backend.request(Req::Library);
+            self.request_library();
         }
     }
 
@@ -974,9 +976,11 @@ impl App {
         self.mood = None;
         self.lists.outdate();
         self.home_mood = false;
+        self.fresh.invalidate_locale();
+        super::page_store::store::<super::page_store::LocaleCache<crate::backend::Explore>>(self.backend.data_dir(), super::page_store::EXPLORE, None);
         self.request_home(None);
         if self.logged_in {
-            self.backend.request(Req::Library);
+            self.request_library();
         }
     }
 

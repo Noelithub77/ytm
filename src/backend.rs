@@ -257,6 +257,7 @@ pub enum LinkTo {
     InList(Target, Vec<Track>, usize),
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Explore {
     pub new_albums: Vec<Card>,
     pub charts: Vec<Card>,
@@ -469,6 +470,7 @@ pub struct ArtistPage {
     pub similar: Vec<Card>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Library {
     pub playlists: Vec<Card>,
     pub albums: Vec<Card>,
@@ -477,8 +479,11 @@ pub struct Library {
     /// Subscribed artists.
     pub artists: Vec<Card>,
     /// That part didn't load (YouTube Music refused it, say): the one shown stays.
+    #[serde(default)]
     pub playlists_failed: bool,
+    #[serde(default)]
     pub albums_failed: bool,
+    #[serde(default)]
     pub artists_failed: bool,
 }
 
@@ -1185,6 +1190,9 @@ pub struct Backend {
     /// Albums and playlists being downloaded.
     batch: Arc<std::sync::Mutex<DownloadQueue>>,
     new_playlists: Arc<NewPlaylists>,
+    /// Test hook: when set, `send` records request names here instead of hitting the network.
+    #[cfg(test)]
+    recorder: Option<Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 impl Backend {
@@ -1212,9 +1220,22 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default(), #[cfg(test)] recorder: None };
         backend.keep_signed_in();
         Ok(backend)
+    }
+
+    #[cfg(test)]
+    pub fn with_recorder(
+        storage: PathBuf,
+        tx: Sender<Resp>,
+        audio: AudioHandle,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        recorder: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> anyhow::Result<Self> {
+        let mut b = Self::new(storage, tx, audio, wake)?;
+        b.recorder = Some(recorder);
+        Ok(b)
     }
 
     /// Refresh the session's cookies every few minutes, as an open YouTube tab does:
@@ -1341,6 +1362,11 @@ impl Backend {
     }
 
     fn send(&self, req: Req, load: Option<u64>) {
+        #[cfg(test)]
+        if let Some(rec) = &self.recorder {
+            rec.lock().unwrap().push(req.name().to_owned());
+            return;
+        }
         let (what, quiet) = (req.name(), req.quiet());
         let play_gen = match &req {
             Req::Play { generation, .. } => Some(*generation),

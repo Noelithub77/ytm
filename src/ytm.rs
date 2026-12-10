@@ -79,12 +79,14 @@ pub async fn home_more(api: &Api, token: &str, auth: bool) -> anyhow::Result<Hom
 // --------------------------------------------------------------- moods & genres
 
 /// A group of Explore's Moods & genres ("Moods & moments", "Genres").
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct MoodGroup {
     pub title: String,
     pub moods: Vec<Mood>,
 }
 
 /// One of its categories: its browse params, and the colour of its stripe (ARGB).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mood {
     pub title: String,
     pub params: String,
