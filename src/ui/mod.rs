@@ -1432,7 +1432,7 @@ impl App {
             np_open: false,
             np_tab: if get("np_art").is_some_and(|v| v == "1") { NpTab::Art } else { NpTab::Lyrics },
             related: Default::default(),
-            queue_open: false,
+            queue_open: true,
             queue_w: shell::load_queue_w(get("queue_width")),
             queue_float: None,
             row_drag: None,
