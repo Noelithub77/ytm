@@ -654,8 +654,6 @@ impl App {
                 k(egui::Key::Q),
                 k(egui::Key::F) || k(egui::Key::F11),
                 i.key_pressed(egui::Key::Escape),
-                ctrl(egui::Key::ArrowUp),
-                ctrl(egui::Key::ArrowDown),
                 // Once per press: holding it doesn't flip back and forth.
                 i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::M, pressed: true, repeat: false, modifiers, .. } if modifiers.ctrl)),
                 // Once per press too: holding it doesn't fire a request every repeat.
@@ -669,7 +667,7 @@ impl App {
                 !editing && i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
             )
         });
-        let (space, back, fwd, next, prev, lyr, queue, full, esc, vol_up, vol_down, mini, refresh, quit, undo) = i;
+        let (space, back, fwd, next, prev, lyr, queue, full, esc, mini, refresh, quit, undo) = i;
         // ← and → seek, unless something on screen has them: a focused widget moves the
         // focus with them (or its cursor, in a text box), and a menu, a dialog or the
         // palette is in front of the player.
@@ -769,38 +767,50 @@ impl App {
                 self.np_open = false;
             }
         }
-        if vol_up || vol_down {
-            self.nudge_volume(vol_up);
-        }
     }
 
     /// `.`, H (or E) and C go to Home, History and Charts ([`PAGE_KEYS`]), as L opens the lyrics:
     /// once per press, never while typing. Pressing H/E on History or C on Charts toggles back
-    /// to Home. Ctrl+Tab and Ctrl+Shift+Tab step through those three, round and round, taken
-    /// first so Tab doesn't also move the focus.
+    /// to Home. Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+Down / Ctrl+Up step through the sidebar tabs
+    /// (Home, Library, History, Charts), round and round, taken first so Tab doesn't move focus.
     fn page_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        const TABS: [Page; 3] = [Page::Home, Page::Library(LibTab::History), Page::Charts];
+        const TABS: [Page; 4] = [Page::Home, Page::Library(LibTab::Playlists), Page::Library(LibTab::History), Page::Charts];
         // The mini player has no pages to go to.
         if self.mini.busy() {
             return;
         }
-        let at = TABS.iter().position(|p| *p == self.page && !self.settings_open && !self.np_open);
+        let at = if self.settings_open || self.np_open {
+            None
+        } else {
+            match self.page {
+                Page::Home => Some(0),
+                Page::Library(LibTab::History) => Some(2),
+                Page::Library(_) => Some(1),
+                Page::Charts => Some(3),
+                _ => None,
+            }
+        };
         let typing = ctx.egui_wants_keyboard_input();
+        let editing = ctx.text_edit_focused();
         let to = ctx.input_mut(|i| {
             let pressed = |i: &egui::InputState, key: Key| {
                 !typing
                     && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: which, pressed: true, repeat: false, modifiers, .. } if *which == key && !modifiers.ctrl && !modifiers.alt && !modifiers.command))
             };
             // Extra Shift is ignored when matching, so the shifted one goes first.
-            if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+            if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || (!editing && i.consume_key(Modifiers::CTRL, Key::ArrowUp)) {
                 Some(at.map_or(TABS.len() - 1, |n| (n + TABS.len() - 1) % TABS.len()))
-            } else if i.consume_key(Modifiers::CTRL, Key::Tab) {
+            } else if i.consume_key(Modifiers::CTRL, Key::Tab) || (!editing && i.consume_key(Modifiers::CTRL, Key::ArrowDown)) {
                 Some(at.map_or(0, |n| (n + 1) % TABS.len()))
-            } else if pressed(i, Key::E) {
-                Some(if at == Some(1) { 0 } else { 1 })
+            } else if pressed(i, Key::E) || pressed(i, Key::H) {
+                Some(if at == Some(2) { 0 } else { 2 })
+            } else if pressed(i, Key::C) {
+                Some(if at == Some(3) { 0 } else { 3 })
+            } else if pressed(i, Key::Period) {
+                Some(0)
             } else {
-                PAGE_KEYS.iter().position(|(k, _)| pressed(i, *k)).map(|n| if n > 0 && at == Some(n) { 0 } else { n })
+                None
             }
         });
         if let Some(n) = to {

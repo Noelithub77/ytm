@@ -208,9 +208,13 @@ impl Harness {
     }
 
     fn key(&mut self, key: Key) -> FrameSample {
+        self.key_mods(key, Modifiers::NONE)
+    }
+
+    fn key_mods(&mut self, key: Key, modifiers: Modifiers) -> FrameSample {
         let evs = vec![
-            Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers },
+            Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers },
         ];
         self.step(1.0 / 60.0, evs)
     }
@@ -516,6 +520,22 @@ fn shortcuts_e_opens_history_and_arrows_control_now_playing() {
     h.key(Key::C);
     assert_eq!(h.app.page, Page::Charts);
     h.key(Key::C);
+    assert_eq!(h.app.page, Page::Home);
+
+    // Ctrl+Down / Ctrl+Up step through sidebar tabs (Home -> Library -> History -> Charts).
+    h.key_mods(Key::ArrowDown, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Library(LibTab::Playlists));
+    h.key_mods(Key::ArrowDown, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Library(LibTab::History));
+    h.key_mods(Key::ArrowDown, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Charts);
+    h.key_mods(Key::ArrowDown, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Home);
+    h.key_mods(Key::ArrowUp, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Charts);
+    h.key_mods(Key::ArrowUp, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Library(LibTab::History));
+    h.key(Key::Period);
     assert_eq!(h.app.page, Page::Home);
 
     // Up opens Now Playing; pressing Up again toggles it back down.
