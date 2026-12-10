@@ -774,9 +774,10 @@ impl App {
         }
     }
 
-    /// `.`, H and C go to Home, History and Charts ([`PAGE_KEYS`]), as L opens the lyrics:
-    /// once per press, never while typing. Ctrl+Tab and Ctrl+Shift+Tab step through those
-    /// three, round and round, taken first so Tab doesn't also move the focus.
+    /// `.`, H (or E) and C go to Home, History and Charts ([`PAGE_KEYS`]), as L opens the lyrics:
+    /// once per press, never while typing. Pressing H/E on History or C on Charts toggles back
+    /// to Home. Ctrl+Tab and Ctrl+Shift+Tab step through those three, round and round, taken
+    /// first so Tab doesn't also move the focus.
     fn page_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         const TABS: [Page; 3] = [Page::Home, Page::Library(LibTab::History), Page::Charts];
@@ -784,7 +785,7 @@ impl App {
         if self.mini.busy() {
             return;
         }
-        let at = TABS.iter().position(|p| *p == self.page && !self.settings_open);
+        let at = TABS.iter().position(|p| *p == self.page && !self.settings_open && !self.np_open);
         let typing = ctx.egui_wants_keyboard_input();
         let to = ctx.input_mut(|i| {
             let pressed = |i: &egui::InputState, key: Key| {
@@ -797,9 +798,9 @@ impl App {
             } else if i.consume_key(Modifiers::CTRL, Key::Tab) {
                 Some(at.map_or(0, |n| (n + 1) % TABS.len()))
             } else if pressed(i, Key::E) {
-                Some(1)
+                Some(if at == Some(1) { 0 } else { 1 })
             } else {
-                PAGE_KEYS.iter().position(|(k, _)| pressed(i, *k))
+                PAGE_KEYS.iter().position(|(k, _)| pressed(i, *k)).map(|n| if n > 0 && at == Some(n) { 0 } else { n })
             }
         });
         if let Some(n) = to {

@@ -394,7 +394,10 @@ fn ui_bench() {
             let _ = h.resp_tx.send(Resp::Charts(ch));
         }
         // Start on Charts so the first key (Period -> Home) is a real page switch, not a refresh.
-        h.key(Key::C);
+        if h.app.page != Page::Charts {
+            h.key(Key::C);
+        }
+        h.step(1.0 / 60.0, vec![]);
         h.settle(120);
         h.drain_reqs();
 
@@ -501,9 +504,19 @@ fn shortcuts_e_opens_history_and_arrows_control_now_playing() {
     h.app.queue.replace(vec![crate::model::Track { id: "t1".into(), title: "Song".into(), ..Default::default() }], 0, None);
     h.step(1.0 / 60.0, vec![]);
 
-    // E opens History (alias for H).
+    // E and H toggle History <-> Home; C toggles Charts <-> Home.
     h.key(Key::E);
     assert_eq!(h.app.page, Page::Library(LibTab::History));
+    h.key(Key::H);
+    assert_eq!(h.app.page, Page::Home);
+    h.key(Key::H);
+    assert_eq!(h.app.page, Page::Library(LibTab::History));
+    h.key(Key::E);
+    assert_eq!(h.app.page, Page::Home);
+    h.key(Key::C);
+    assert_eq!(h.app.page, Page::Charts);
+    h.key(Key::C);
+    assert_eq!(h.app.page, Page::Home);
 
     // Up opens Now Playing; pressing Up again toggles it back down.
     assert!(!h.app.np_open);
