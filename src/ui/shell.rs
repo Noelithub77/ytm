@@ -698,8 +698,25 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             *go_to = Some(page);
         }
     };
+    let expanded_nav = |ui: &mut Ui, glyph: NavIcon, label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
+        if t >= 0.99 {
+            return;
+        }
+        if t <= 0.01 {
+            nav(ui, glyph, label, page, selected, go_to);
+            return;
+        }
+        let h = nav_h * (1.0 - t);
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        if a > 0.0 {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot));
+            child.set_clip_rect(slot.intersect(ui.clip_rect()));
+            child.multiply_opacity(a);
+            nav(&mut child, glyph, label, page, selected, go_to);
+        }
+    };
     nav(ui, NavIcon::Font(icon::HOUSE), crate::tr!("settings-home"), Page::Home, p == Page::Home, &mut go_to);
-    nav(ui, NavIcon::Font(icon::COMPASS), crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), &mut go_to);
+    expanded_nav(ui, NavIcon::Font(icon::COMPASS), crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), &mut go_to);
     nav(ui, NavIcon::Font(icon::LIBRARY), crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(t) if t != LibTab::History), &mut go_to);
     nav(ui, NavIcon::Font(icon::HISTORY), crate::tr!("nav-history"), Page::Library(LibTab::History), p == Page::Library(LibTab::History), &mut go_to);
     nav(ui, NavIcon::Path(TRENDING_UP), crate::tr!("nav-charts"), Page::Charts, p == Page::Charts, &mut go_to);
@@ -707,7 +724,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         n if app.jam.active() && n > 0 => crate::tr!("jam-listening-count", count = n),
         _ => crate::tr!("nav-listen-together").to_owned(),
     };
-    nav(ui, NavIcon::Font(icon::USERS), &jam_label, Page::Jam, p == Page::Jam, &mut go_to);
+    expanded_nav(ui, NavIcon::Font(icon::USERS), &jam_label, Page::Jam, p == Page::Jam, &mut go_to);
 
     ui.add_space(14.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());

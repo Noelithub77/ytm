@@ -10,7 +10,7 @@ This repository is Noel's personal fork, `Noelithub77/ytm`, of [`grapedjuice/ytm
 
 | Change | Where |
 | --- | --- |
-| History and Charts in the sidebar after Library; History left the Library tabs | `ui/shell.rs` (`nav`), `ui/pages.rs` (`library`, `charts`), `ui/mod.rs` (`Page::Charts`) |
+| History and Charts in the sidebar after Library; History left the Library tabs; Explore and Listen together show only when the sidebar is expanded | `ui/shell.rs` (`nav`, `expanded_nav`), `ui/pages.rs` (`library`, `charts`), `ui/mod.rs` (`Page::Charts`) |
 | Charts page: Top 100 Music Videos for the Song info country or the United States (a chevron swaps them) beside the world's, a rule between, each row its rank, move and views. Rank moves come from YouTube Music's chart playlist, views from youtube.com's page of the same playlist | `ytm.rs` (`top_charts`, `chart_moves`, `video_views`), `ytmapi.rs` (`call_youtube`), `ui/pages.rs` (`charts`, `chart_list`) |
 | `.` / H (or E) / C go to Home / History / Charts (shown in the open sidebar; H/E on History and C on Charts toggle back to Home); Ctrl+Tab and Ctrl+Shift+Tab cycle them; Alt+K and `/` focus search, as Ctrl+F does; Up toggles Now Playing and Down closes it | `ui/actions.rs` (`page_shortcuts`, `shortcuts`, `PAGE_KEYS`), `ui/shell.rs` (`nav`, search box) |
 | Stale-while-revalidate caching & disk persistence for Home, History, Charts, Library, and Explore (`pages/`), History refreshed 20 s after each song starts; one-time fast page entrance animations (cached revisits and background refreshes never flash or replay) | `ui/page_store.rs` (`PagesFresh`), `ui/mod.rs` (`load_page`), `ui/responses.rs`, `ui/pages.rs`, `ui/arrive.rs`, `backend.rs` |
