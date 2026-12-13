@@ -621,6 +621,8 @@ pub struct App {
     /// Cached Speed dial pins published to egui temp data only when Home/pins change.
     dials_cache: speed_dial::Dials,
     dials_dirty: bool,
+    /// Pins asked for and not yet in a Home that came back, shown as asked meanwhile.
+    dial_pending: Vec<crate::model::Dial>,
     uploads: Option<Vec<Track>>,
     /// Library › Downloads, read from the download index when the tab opens.
     downloads: Option<Vec<Track>>,
@@ -1220,6 +1222,7 @@ impl App {
             speed_dial_order: get("speed_dial_order").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             dials_cache: None,
             dials_dirty: true,
+            dial_pending: Vec::new(),
             uploads: None,
             downloads: None,
             downloads_seen: 0,

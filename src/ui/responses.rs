@@ -214,6 +214,7 @@ impl App {
                     self.apply(action);
                 }
             }
+            Cmd::Pin(v) => self.pin_playing(v),
             Cmd::Shuffle => self.toggle_shuffle(),
             Cmd::Repeat(mode) => {
                 self.queue.repeat = match mode {
@@ -950,6 +951,7 @@ impl App {
             picks_loading: false,
             picks_expanded: false,
         });
+        self.dial_pending.clear();
         self.invalidate_dials();
         self.home_loading = false;
         if !self.home_mood && !self.home.as_ref().is_some_and(|h| h.chips.iter().any(|c| c.selected)) {
@@ -1199,6 +1201,7 @@ impl App {
         self.history = None;
         super::page_store::store::<Vec<Track>>(self.backend.data_dir(), super::page_store::HISTORY, None);
         self.fresh.invalidate_account();
+        self.dial_pending.clear();
         self.invalidate_dials();
         self.uploads = None;
         self.scoped.clear();

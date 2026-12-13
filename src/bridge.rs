@@ -7,12 +7,14 @@
 //! - `{"type":"state", "video_id", "title", "artist", "album", "cover_url", "playing",
 //!   "liked", "repeat", "shuffle", "volume", "position", "duration", "hearts"}` (seconds;
 //!   `hearts` counts the `like` commands taken this run, so a client can confirm the
-//!   heart its command turned, and not one that changed otherwise)
+//!   heart its command turned, and not one that changed otherwise; `pinned` and `pins`
+//!   are the same for Speed dial's pin and `pin` commands)
 //! - `{"type":"lyrics", "video_id", "status", "source", "lines": [{"time", "text"}]}`:
 //!   `status` is `loading`, `synced`, `plain` or `none`; `time` is seconds, -1 when plain.
 //!
 //! From the client: the remote control's commands (`remote::parse_cmd`), such as
-//! `{"cmd":"toggle"}`, `{"cmd":"like"}` (toggles the heart) or `{"cmd":"seek","value":42.5}`.
+//! `{"cmd":"toggle"}`, `{"cmd":"like"}` (toggles the heart), `{"cmd":"pin"}` (toggles the
+//! Speed dial pin) or `{"cmd":"seek","value":42.5}`.
 //!
 //! The runtime folder is the user's alone (0700), so only their own programs reach it.
 
@@ -37,6 +39,8 @@ pub struct State {
     #[serde(flatten)]
     pub snap: Snapshot,
     pub hearts: u64,
+    pub pinned: bool,
+    pub pins: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -85,6 +89,8 @@ pub struct Bridge {
     lyrics_key: Option<String>,
     /// `like` commands taken, for [`State::hearts`].
     hearts: u64,
+    /// `pin` commands taken, for [`State::pins`].
+    pins: u64,
     stop: Option<oneshot::Sender<()>>,
 }
 
@@ -98,6 +104,7 @@ impl Bridge {
             lyrics: watch::channel(String::new()).0,
             lyrics_key: None,
             hearts: 0,
+            pins: 0,
             stop: None,
         }
     }
@@ -155,11 +162,16 @@ impl Bridge {
     pub fn drain(&mut self) -> Vec<Cmd> {
         let cmds: Vec<Cmd> = self.cmds.try_iter().collect();
         self.hearts += cmds.iter().filter(|c| matches!(c, Cmd::Like(_))).count() as u64;
+        self.pins += cmds.iter().filter(|c| matches!(c, Cmd::Pin(_))).count() as u64;
         cmds
     }
 
     pub fn hearts(&self) -> u64 {
         self.hearts
+    }
+
+    pub fn pins(&self) -> u64 {
+        self.pins
     }
 }
 
@@ -261,7 +273,7 @@ mod tests {
 
     #[test]
     fn state_line_is_one_flat_object() {
-        let s = State { video_id: "abc".into(), snap: Snapshot { title: "Song".into(), playing: true, ..Snapshot::default() }, hearts: 0 };
+        let s = State { video_id: "abc".into(), snap: Snapshot { title: "Song".into(), playing: true, ..Snapshot::default() }, hearts: 0, pinned: false, pins: 0 };
         let text = line(&Out::State(&s));
         assert!(text.ends_with('\n') && !text.trim_end().contains('\n'));
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();

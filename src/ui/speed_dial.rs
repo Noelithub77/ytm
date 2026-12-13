@@ -158,6 +158,8 @@ impl App {
     /// Shown pinned (or not) at once; Home is revalidated quietly once YouTube Music answers,
     /// for its order, or to put it back if it refused.
     pub(super) fn set_speed_dial(&mut self, key: DialKey, pin: bool) {
+        self.dial_pending.retain(|d| d.key != key);
+        self.dial_pending.push(Dial { key: key.clone(), pinned: pin });
         for s in self.home.iter_mut().flat_map(|h| &mut h.shelves) {
             for d in s.dials.iter_mut().flatten().filter(|d| d.key == key) {
                 d.pinned = pin;
@@ -165,6 +167,29 @@ impl App {
         }
         self.invalidate_dials();
         self.backend.request(Req::SpeedDial { key, pin });
+    }
+
+    /// The pin of the song that's heard, signed in: as just asked for, else as Home's feed
+    /// has it, else its own key, unpinned.
+    pub(super) fn playing_dial(&self) -> Option<Dial> {
+        let id = self.playing_id().filter(|_| self.logged_in)?;
+        let key = DialKey::Song(id.to_owned());
+        if let Some(d) = self.dial_pending.iter().find(|d| d.key == key) {
+            return Some(d.clone());
+        }
+        let mut home = self.home.iter().flat_map(|h| &h.shelves).flat_map(|s| match &s.kind {
+            ShelfKind::Cards(cards) => cards.iter().zip(&s.dials).filter_map(|(c, d)| Some((c, d.as_ref()?))).collect(),
+            ShelfKind::Songs { .. } => vec![],
+        });
+        let pinned = home.find(|(c, d)| target_id(&c.target) == id || d.key == key).is_some_and(|(_, d)| d.pinned);
+        Some(Dial { key, pinned })
+    }
+
+    /// Pin or unpin what's playing (`None` toggles): the player bar's pin and the `pin` command.
+    pub(super) fn pin_playing(&mut self, pin: Option<bool>) {
+        if let Some(d) = self.playing_dial() {
+            self.set_speed_dial(d.key, pin.unwrap_or(!d.pinned));
+        }
     }
 
     pub(super) fn on_speed_dial_set(&mut self, pin: bool, ok: bool) {

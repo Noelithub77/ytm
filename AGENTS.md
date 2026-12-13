@@ -20,7 +20,7 @@ This repository is Noel's personal fork, `Noelithub77/ytm`, of [`grapedjuice/ytm
 | YouTube Music's own icon by default | `appicon.rs` (`DEFAULT`) |
 | Speed dial: two full-width rows atop Home with rounded `picture_wash` scrim, keys 1–9 play the first nine, clickable pin badge on each tile + Pin/Unpin in song/card menus, drag-and-drop tile reordering (persisted as `speed_dial_order`). Pins are YouTube Music's own ("Pin to Listen again") | `ui/speed_dial.rs`, `ytm.rs` (`speed_dial`, `dial_token`, `read_dial`), `model.rs` (`Shelf::dials`), `ui/pages.rs` (`home`), `ui/widgets.rs` (menus) |
 
-The bridge's client is the `noel.shibumi.media` Omarchy shell plugin in `~/dotfiles` (`YtmBridge.qml`): it shows the app's lyrics instead of looking them up, and a toast when a `like` command (Caps+Shift+W, a `socat` line in `~/.config/hypr/bindings.lua`) turns the heart. Keep the line format in `bridge.rs`'s module comment in step with it.
+The bridge's client is the `noel.shibumi.media` Omarchy shell plugin in `~/dotfiles` (`YtmBridge.qml`): it shows the app's lyrics instead of looking them up, and a toast when a `like` command (Caps+Shift+W) turns the heart or a `pin` command (Caps+Shift+S) turns the Speed dial pin (both `socat` lines in `~/.config/hypr/bindings.lua`). Keep the line format in `bridge.rs`'s module comment in step with it.
 
 **Live tests.** The `#[ignore]`d `*_live` tests call YouTube for real. Signed in, they need `YTM_TEST_KEYRING=1` as well as `YTM_DATA_DIR`: tests leave the desktop keyring alone otherwise (`vault.rs`, `use_store`) and run signed out without a word.
 

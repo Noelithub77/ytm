@@ -1890,6 +1890,28 @@ fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, 
 /// How far above the player bar's progress line, along its top edge, a press still grabs it.
 const SEEK_LIP: f32 = 6.0;
 
+/// The player bar's Speed dial pin for what's playing: a click pins or unpins it. Shown
+/// as the heart is, and always while pinned.
+fn pin_button(app: &mut App, ui: &Ui, rect: Rect, visible: bool) {
+    let Some(dial) = app.playing_dial() else { return };
+    let name = if dial.pinned { crate::tr!("widget-unpin-speed-dial") } else { crate::tr!("widget-pin-speed-dial") };
+    let resp = named(ui.interact(rect, ui.scope_id().with("pin"), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let a = theme::anim_bool(ui.ctx(), resp.id.with("show"), visible || dial.pinned || resp.has_focus(), 0.15);
+    ui.painter().circle_filled(rect.center(), rect.width() / 2.0, theme::glass(0.1 * h));
+    let (glyph, color) = match dial.pinned {
+        // Hovered, a pinned one shows what a click does.
+        true if h > 0.5 => (icon::PIN_OFF, theme::text()),
+        true => (icon::PIN, app.accent_color()),
+        false => (icon::PIN, theme::lerp_color(theme::text_dim(), theme::text(), h)),
+    };
+    widgets::icon_at(ui, rect.center(), glyph, 18.0, theme::with_alpha(color, a));
+    widgets::focus_ring(ui, &resp, rect, rect.width() / 2.0);
+    if resp.clicked() {
+        app.pin_playing(Some(!dial.pinned));
+    }
+}
+
 pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let full = ui.max_rect();
     // A click on the bar's empty space opens Now playing, or closes it, as on the website.
@@ -2142,7 +2164,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // middle of what's left then being about the bar's.
     let art_side = chrome.thumb_px.unwrap_or(full.height() - 26.0).clamp(28.0, 64.0);
     let show_dislike = app.rating_settings.player_button;
-    let song_tail = if show_dislike { 116.0 } else { 80.0 };
+    // Speed dial's pin, beside the heart, signed in.
+    let pin_w = if app.logged_in { 36.0 } else { 0.0 };
+    let song_tail = if show_dislike { 116.0 } else { 80.0 } + pin_w;
     let title_w = |room: f32| (row.width() * 0.3 - 110.0).max(80.0).min(room).max(10.0);
     // How wide the longer of the title and byline really is, buttons excluded: without the
     // album that follows the artists (see below), and with it when they leave room for some.
@@ -2198,8 +2222,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // with the song on the left, where the room depends on the window's width alone. A disliked
     // song keeps it: the red thumb is all that shows it, and the menu can't take it back.
     let disliked = app.playing_track().is_some_and(|t| app.ratings.get(&t.id) == Some(crate::ytm::SongRating::Dislike));
-    let show_dislike = show_dislike && (song_middle || disliked || row.center().x - half - 32.0 - 116.0 - song_x >= MIN_TITLE_W);
-    let song_tail = if show_dislike { 116.0 } else { 80.0 };
+    let show_dislike = show_dislike && (song_middle || disliked || row.center().x - half - 32.0 - 116.0 - pin_w - song_x >= MIN_TITLE_W);
+    let song_tail = if show_dislike { 116.0 } else { 80.0 } + pin_w;
 
     // Left: now playing
     if let Some(t) = &track {
@@ -2370,9 +2394,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let text_end = tr.right().max(ax).min(x + w);
         let lpos = pos2(text_end + 24.0, cy);
         let lr = Rect::from_center_size(lpos, Vec2::splat(36.0));
-        let dpos = lpos + vec2(36.0, 0.0);
+        let ppos = lpos + vec2(pin_w, 0.0);
+        let pr = Rect::from_center_size(ppos, Vec2::splat(34.0));
+        let dpos = ppos + vec2(36.0, 0.0);
         let dr = Rect::from_center_size(dpos, Vec2::splat(34.0));
-        let menu_x = if show_dislike { dpos.x } else { lpos.x };
+        let menu_x = if show_dislike { dpos.x } else { ppos.x };
         let kr = Rect::from_center_size(pos2(menu_x + 34.0, cy), Vec2::splat(30.0));
         if let (Some(slot), Some([a, r])) = (block_slot, chrome.track_block) {
             let block = Rect::from_min_max(art.min - Vec2::splat(4.0), pos2(kr.right() + 4.0, art.bottom() + 4.0));
@@ -2415,6 +2441,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         }
         if gesture.activate && let Some(action) = app.heard_like_action(!liked) {
             app.actions.push(action);
+        }
+        if pin_w > 0.0 {
+            pin_button(app, ui, pr, show_like);
         }
         if show_dislike {
             super::ratings::player_button(app, ui, dr, t, rating_size, show_like);

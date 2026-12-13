@@ -78,6 +78,8 @@ pub enum Cmd {
     SetVolume(f32),
     /// `None` toggles the heart of what's playing.
     Like(Option<bool>),
+    /// Pins what's playing to Speed dial (`true`), unpins it, or with `None` toggles it.
+    Pin(Option<bool>),
     /// Toggles shuffle.
     Shuffle,
     /// `None` cycles off, then all, then one.
@@ -326,6 +328,10 @@ pub(crate) fn parse_cmd(text: &str) -> Option<Cmd> {
             None => None,
             Some(v) => Some(v.as_bool()?),
         }),
+        "pin" => Cmd::Pin(match value {
+            None => None,
+            Some(v) => Some(v.as_bool()?),
+        }),
         "shuffle" => Cmd::Shuffle,
         "seek" => {
             let n = value?.as_f64()?;
@@ -367,6 +373,8 @@ mod tests {
             parse_cmd(r#"{"cmd":"like","value":false}"#),
             Some(Cmd::Like(Some(false)))
         );
+        assert_eq!(parse_cmd(r#"{"cmd":"pin"}"#), Some(Cmd::Pin(None)));
+        assert_eq!(parse_cmd(r#"{"cmd":"pin","value":true}"#), Some(Cmd::Pin(Some(true))));
         assert_eq!(parse_cmd(r#"{"cmd":"shuffle"}"#), Some(Cmd::Shuffle));
         assert_eq!(parse_cmd(r#"{"cmd":"repeat"}"#), Some(Cmd::Repeat(None)));
         assert_eq!(
@@ -383,6 +391,7 @@ mod tests {
             "{}",
             r#"{"cmd":"fly"}"#,
             r#"{"cmd":"like","value":"yes"}"#,
+            r#"{"cmd":"pin","value":1}"#,
             r#"{"cmd":"set_volume"}"#,
             r#"{"cmd":"repeat","value":"two"}"#,
             r#"{"cmd":"seek"}"#,
