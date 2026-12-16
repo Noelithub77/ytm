@@ -177,9 +177,9 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        // Only one that listened: the file is otherwise another running app's.
+        let Some(stop) = self.stop.take() else { return };
+        let _ = stop.send(());
         if let Some(path) = socket_path() {
             let _ = std::fs::remove_file(path);
         }
@@ -187,6 +187,10 @@ impl Drop for Bridge {
 }
 
 fn socket_path() -> Option<PathBuf> {
+    // Tests build whole apps: they'd take the socket from the one running on the desktop.
+    if cfg!(test) {
+        return None;
+    }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
     Some(PathBuf::from(dir).join(SOCKET))
 }
