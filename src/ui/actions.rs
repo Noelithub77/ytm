@@ -650,7 +650,6 @@ impl App {
                     || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight)),
                 ctrl(egui::Key::ArrowRight),
                 ctrl(egui::Key::ArrowLeft),
-                k(egui::Key::L),
                 k(egui::Key::Q),
                 k(egui::Key::F) || k(egui::Key::F11),
                 i.key_pressed(egui::Key::Escape),
@@ -667,7 +666,7 @@ impl App {
                 !editing && i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
             )
         });
-        let (space, back, fwd, next, prev, lyr, queue, full, esc, mini, refresh, quit, undo) = i;
+        let (space, back, fwd, next, prev, queue, full, esc, mini, refresh, quit, undo) = i;
         // ← and → seek, unless something on screen has them: a focused widget moves the
         // focus with them (or its cursor, in a text box), and a menu, a dialog or the
         // palette is in front of the player.
@@ -721,8 +720,7 @@ impl App {
         }
         // The mini player has no pages or now playing to go to, nor does a window on
         // its way back until it's there.
-        let (back, fwd, lyr, queue, full, esc, refresh) =
-            if self.mini.busy() { (false, false, false, false, false, false, false) } else { (back, fwd, lyr, queue, full, esc, refresh) };
+        let (back, fwd, queue, full, esc, refresh) = if self.mini.busy() { (false, false, false, false, false, false) } else { (back, fwd, queue, full, esc, refresh) };
         if refresh {
             self.refresh();
         }
@@ -740,9 +738,6 @@ impl App {
         }
         if prev {
             self.prev();
-        }
-        if lyr {
-            self.toggle_lyrics();
         }
         if queue {
             self.toggle_queue();
@@ -769,13 +764,14 @@ impl App {
         }
     }
 
-    /// `.`, H (or E) and C go to Home, History and Charts ([`PAGE_KEYS`]), as L opens the lyrics:
-    /// once per press, never while typing. Pressing H/E on History or C on Charts toggles back
-    /// to Home. Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+Down / Ctrl+Up step through the sidebar tabs
+    /// `.`, H (or E) and C go to Home, History and Charts ([`PAGE_KEYS`]), and L or Alt+L to the
+    /// Liked songs: once per press, never while typing. Pressing one on its own page (H/E on
+    /// History, C on Charts, L on Liked songs) toggles back to Home. Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+Down / Ctrl+Up step through the sidebar tabs
     /// (Home, Library, History, Charts), round and round, taken first so Tab doesn't move focus.
     fn page_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         const TABS: [Page; 4] = [Page::Home, Page::Library(LibTab::Playlists), Page::Library(LibTab::History), Page::Charts];
+        const LIKED: Page = Page::Library(LibTab::Songs);
         // The mini player has no pages to go to.
         if self.mini.busy() {
             return;
@@ -791,34 +787,39 @@ impl App {
                 _ => None,
             }
         };
+        // The playlist itself is the same list, as opened from Speed dial.
+        let on_liked = !self.settings_open && !self.np_open && (self.page == LIKED || matches!(&self.page, Page::Playlist(id) if id == LIKED_MUSIC));
         let typing = ctx.egui_wants_keyboard_input();
         let editing = ctx.text_edit_focused();
         let to = ctx.input_mut(|i| {
-            let pressed = |i: &egui::InputState, key: Key| {
+            let pressed_with = |i: &egui::InputState, key: Key, alt: bool| {
                 !typing
-                    && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: which, pressed: true, repeat: false, modifiers, .. } if *which == key && !modifiers.ctrl && !modifiers.alt && !modifiers.command))
+                    && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: which, pressed: true, repeat: false, modifiers, .. } if *which == key && !modifiers.ctrl && (alt || !modifiers.alt) && !modifiers.command))
             };
+            let pressed = |i: &egui::InputState, key: Key| pressed_with(i, key, false);
             // Extra Shift is ignored when matching, so the shifted one goes first.
             if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || (!editing && i.consume_key(Modifiers::CTRL, Key::ArrowUp)) {
-                Some(at.map_or(TABS.len() - 1, |n| (n + TABS.len() - 1) % TABS.len()))
+                Some(TABS[at.map_or(TABS.len() - 1, |n| (n + TABS.len() - 1) % TABS.len())].clone())
             } else if i.consume_key(Modifiers::CTRL, Key::Tab) || (!editing && i.consume_key(Modifiers::CTRL, Key::ArrowDown)) {
-                Some(at.map_or(0, |n| (n + 1) % TABS.len()))
+                Some(TABS[at.map_or(0, |n| (n + 1) % TABS.len())].clone())
             } else if pressed(i, Key::E) || pressed(i, Key::H) {
-                Some(if at == Some(2) { 0 } else { 2 })
+                Some(if at == Some(2) { Page::Home } else { Page::Library(LibTab::History) })
             } else if pressed(i, Key::C) {
-                Some(if at == Some(3) { 0 } else { 3 })
+                Some(if at == Some(3) { Page::Home } else { Page::Charts })
+            } else if pressed_with(i, Key::L, true) {
+                Some(if on_liked { Page::Home } else { LIKED })
             } else if pressed(i, Key::Period) {
-                Some(0)
+                Some(Page::Home)
             } else {
                 None
             }
         });
-        if let Some(n) = to {
-            self.go(TABS[n].clone());
+        if let Some(page) = to {
+            self.go(page);
         }
     }
 
-    /// Now playing on its lyrics, or, on them already, on its art (L and the lyrics button).
+    /// Now playing on its lyrics, or, on them already, on its art (the lyrics button).
     /// It stays open, as for Q, so full screen stays too.
     pub(super) fn toggle_lyrics(&mut self) {
         if self.current().is_none() {

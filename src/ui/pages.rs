@@ -4016,7 +4016,7 @@ fn settings_shortcuts(ui: &mut Ui) {
             (tr!("settings-shortcut-command-palette"), &[tr!("settings-ctrl"), "K"]),
             (tr!("settings-search"), &[tr!("settings-ctrl"), "F"]),
             (tr!("settings-shortcut-find-in-list"), &[tr!("settings-ctrl"), tr!("settings-shift"), "F"]),
-            (tr!("settings-lyrics-and-now-playing"), &["L"]),
+            (tr!("nav-liked-songs"), &["L"]),
             (tr!("settings-shortcut-queue"), &["Q"]),
             (tr!("settings-shortcut-full-screen"), &["F / F11"]),
             (tr!("settings-shortcut-video-fill"), &["Z"]),

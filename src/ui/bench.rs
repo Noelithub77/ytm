@@ -522,6 +522,15 @@ fn shortcuts_e_opens_history_and_arrows_control_now_playing() {
     h.key(Key::C);
     assert_eq!(h.app.page, Page::Home);
 
+    // L and Alt+L toggle Liked songs <-> Home, also from the list opened as a playlist.
+    h.key(Key::L);
+    assert_eq!(h.app.page, Page::Library(LibTab::Songs));
+    h.key_mods(Key::L, Modifiers::ALT);
+    assert_eq!(h.app.page, Page::Home);
+    h.app.page = Page::Playlist("LM".into());
+    h.key(Key::L);
+    assert_eq!(h.app.page, Page::Home);
+
     // Ctrl+Down / Ctrl+Up step through sidebar tabs (Home -> Library -> History -> Charts).
     h.key_mods(Key::ArrowDown, Modifiers::CTRL);
     assert_eq!(h.app.page, Page::Library(LibTab::Playlists));

@@ -168,7 +168,8 @@ fn entries(app: &App) -> Vec<Entry> {
                 _ => icon::LIBRARY,
             };
             let label = super::start_page_label(&page);
-            add(Group::Pages, Command::Go(page), &label, "", glyph);
+            let detail = if page == Page::Library(LibTab::Songs) { "L" } else { "" };
+            add(Group::Pages, Command::Go(page), &label, detail, glyph);
         }
     }
     add(Group::Pages, Command::Go(Page::Jam), crate::tr!("nav-listen-together"), "", icon::USERS);
@@ -195,7 +196,7 @@ fn entries(app: &App) -> Vec<Entry> {
         add(Group::Actions, act(Act::Prev), crate::tr!("player-previous-song"), "Ctrl + ←", icon::SKIP_BACK);
         add(Group::Actions, act(Act::Shuffle), if app.queue.shuffled() { crate::tr!("player-shuffle-off") } else { crate::tr!("player-shuffle-on") }, "", icon::SHUFFLE);
         add(Group::Actions, act(Act::Like), if app.heard_liked() { crate::tr!("ui-unlike") } else { crate::tr!("ui-like-song") }, "", icon::HEART);
-        add(Group::Actions, act(Act::Lyrics), crate::tr!("settings-lyrics-and-now-playing"), "L", icon::MIC_VOCAL);
+        add(Group::Actions, act(Act::Lyrics), crate::tr!("settings-lyrics-and-now-playing"), "", icon::MIC_VOCAL);
         let (label, glyph) = if app.fullscreen { (crate::tr!("player-exit-full-screen"), icon::SHRINK) } else { (crate::tr!("player-full-screen"), icon::EXPAND) };
         add(Group::Actions, act(Act::FullScreen), label, "F", glyph);
     }
