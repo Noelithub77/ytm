@@ -418,7 +418,6 @@ settings-play-pause = 播放/暂停
 settings-space = 空间
 settings-next-previous-song = 下一首/上一首歌曲
 settings-ctrl = Ctrl
-settings-volume-up-down = 音量增大/减小
 settings-shortcut-seek = 在歌曲中后退 / 前进 5 秒
 settings-shortcut-command-palette = 命令选项板：页面、设置、播放列表和操作
 settings-search = 搜索

@@ -415,7 +415,6 @@ settings-play-pause = Reproducir / pausar
 settings-space = Espacio
 settings-next-previous-song = Siguiente / canción anterior
 settings-ctrl = Ctrl
-settings-volume-up-down = Volumen + / −
 settings-shortcut-seek = Retroceder / avanzar 5 segundos en la canción
 settings-shortcut-command-palette = Paleta de comandos: páginas, ajustes, listas y acciones
 settings-search = Buscar

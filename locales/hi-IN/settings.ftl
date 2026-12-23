@@ -415,7 +415,6 @@ settings-play-pause = चलाएं/रोकें
 settings-space = अंतरिक्ष
 settings-next-previous-song = अगला/पिछला गाना
 settings-ctrl = Ctrl
-settings-volume-up-down = वॉल्यूम ऊपर/नीचे
 settings-shortcut-seek = गाने में 5 सेकंड पीछे / आगे
 settings-shortcut-command-palette = कमांड पैलेट: पेज, सेटिंग्स, प्लेलिस्ट और क्रियाएं
 settings-search = खोजें

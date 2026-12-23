@@ -498,7 +498,6 @@ settings-play-pause = Putar / jeda
 settings-space = Spasi
 settings-next-previous-song = Lagu berikutnya / sebelumnya
 settings-ctrl = Ctrl
-settings-volume-up-down = Volume naik / turun
 settings-shortcut-seek = Mundur / maju 5 detik di lagu
 settings-shortcut-command-palette = Command palette: halaman, pengaturan, playlist, dan aksi
 settings-search = Cari

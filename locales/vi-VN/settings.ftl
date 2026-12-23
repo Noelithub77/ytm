@@ -415,7 +415,6 @@ settings-play-pause = Phát/tạm dừng
 settings-space = Không gian
 settings-next-previous-song = Bài hát tiếp theo/trước đó
 settings-ctrl = Ctrl
-settings-volume-up-down = Tăng/giảm âm lượng
 settings-shortcut-seek = Lùi / tiến 5 giây trong bài
 settings-shortcut-command-palette = Bảng lệnh: trang, cài đặt, danh sách phát và hành động
 settings-search = Tìm kiếm

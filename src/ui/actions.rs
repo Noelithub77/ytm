@@ -12,9 +12,16 @@ use super::queue::QueueFill;
 use super::undo::Undo;
 use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, jam, palette, transfer};
 
-/// The single keys for [`App::page_shortcuts`]' pages, in its order (Home, History,
-/// Charts), with how the sidebar shows them.
-pub(super) const PAGE_KEYS: [(egui::Key, &str); 3] = [(egui::Key::Period, "."), (egui::Key::H, "H"), (egui::Key::C, "C")];
+/// The key that opens `page` ([`App::page_shortcuts`]), as the sidebar and palette show it.
+pub(super) fn page_key(page: &Page) -> Option<&'static str> {
+    match page {
+        Page::Home => Some("."),
+        Page::Library(LibTab::Songs) => Some("L"),
+        Page::Library(LibTab::History) => Some("H"),
+        Page::Charts => Some("C"),
+        _ => None,
+    }
+}
 
 impl App {
     pub(super) fn heard_like_action(&self, like: bool) -> Option<Action> {
@@ -764,14 +771,13 @@ impl App {
         }
     }
 
-    /// `.`, H (or E) and C go to Home, History and Charts ([`PAGE_KEYS`]), and L or Alt+L to the
-    /// Liked songs: once per press, never while typing. Pressing one on its own page (H/E on
-    /// History, C on Charts, L on Liked songs) toggles back to Home. Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+Down / Ctrl+Up step through the sidebar tabs
-    /// (Home, Library, History, Charts), round and round, taken first so Tab doesn't move focus.
+    /// `.`, L (or Alt+L), H (or E) and C go to Home, Liked songs, History and Charts
+    /// ([`page_key`]): once per press, never while typing. Pressing one on its own page
+    /// toggles back to Home. Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+Down / Ctrl+Up step through
+    /// the sidebar tabs in its order, round and round, taken first so Tab doesn't move focus.
     fn page_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        const TABS: [Page; 4] = [Page::Home, Page::Library(LibTab::Playlists), Page::Library(LibTab::History), Page::Charts];
-        const LIKED: Page = Page::Library(LibTab::Songs);
+        const TABS: [Page; 5] = [Page::Home, Page::Library(LibTab::Songs), Page::Library(LibTab::History), Page::Charts, Page::Library(LibTab::Playlists)];
         // The mini player has no pages to go to.
         if self.mini.busy() {
             return;
@@ -779,16 +785,15 @@ impl App {
         let at = if self.settings_open || self.np_open {
             None
         } else {
-            match self.page {
+            match &self.page {
                 Page::Home => Some(0),
+                p if p.is_liked() => Some(1),
                 Page::Library(LibTab::History) => Some(2),
-                Page::Library(_) => Some(1),
                 Page::Charts => Some(3),
+                Page::Library(_) => Some(4),
                 _ => None,
             }
         };
-        // The playlist itself is the same list, as opened from Speed dial.
-        let on_liked = !self.settings_open && !self.np_open && (self.page == LIKED || matches!(&self.page, Page::Playlist(id) if id == LIKED_MUSIC));
         let typing = ctx.egui_wants_keyboard_input();
         let editing = ctx.text_edit_focused();
         let to = ctx.input_mut(|i| {
@@ -807,7 +812,7 @@ impl App {
             } else if pressed(i, Key::C) {
                 Some(if at == Some(3) { Page::Home } else { Page::Charts })
             } else if pressed_with(i, Key::L, true) {
-                Some(if on_liked { Page::Home } else { LIKED })
+                Some(if at == Some(1) { Page::Home } else { Page::Library(LibTab::Songs) })
             } else if pressed(i, Key::Period) {
                 Some(Page::Home)
             } else {

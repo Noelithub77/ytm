@@ -17,7 +17,6 @@ use super::widgets::{self, icon_at, text_at};
 use crate::backend::Req;
 use crate::theme;
 
-const THUMBS_UP: char = '\u{e18a}';
 const INDENT: f32 = 44.0;
 
 #[derive(Clone)]
@@ -630,7 +629,7 @@ fn comment_row(ui: &mut Ui, st: &mut State, c: &Comment, thread: &str, depth: u8
     if liked {
         thumb_fill(ui, pos2(x + 8.0, ty + 9.0), 15.0, col);
     }
-    icon_at(ui, pos2(x + 8.0, ty + 9.0), THUMBS_UP, 15.0, col);
+    icon_at(ui, pos2(x + 8.0, ty + 9.0), theme::icon::THUMBS_UP, 15.0, col);
     let lr = text_at(ui, pos2(x + 22.0, ty + 1.0), count, theme::regular(12.5), col, 80.0);
     let mut rx = lr.right() + 16.0;
     if c.hearted {
@@ -663,7 +662,7 @@ fn comment_row(ui: &mut Ui, st: &mut State, c: &Comment, thread: &str, depth: u8
 /// outlines only). Convex pieces of its 24-unit path: the cuff, the hand, the thumb.
 fn thumb_fill(ui: &Ui, center: egui::Pos2, size: f32, color: Color32) {
     // Map the path's units the way `icon_at` places the glyph: its ink centred on `center`.
-    let g = ui.painter().layout_no_wrap(THUMBS_UP.to_string(), theme::icon_font(size), color);
+    let g = ui.painter().layout_no_wrap(theme::icon::THUMBS_UP.to_string(), theme::icon_font(size), color);
     let ink = g.mesh_bounds;
     // The stroked path spans x 1..22.75 and y 1..23 (2..21.75 and 2..22, plus a 1-unit stroke).
     let k = if ink.is_positive() { ink.height() / 22.0 } else { size / 24.0 };

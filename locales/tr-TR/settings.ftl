@@ -415,7 +415,6 @@ settings-play-pause = Oynat / duraklat
 settings-space = Boşluk
 settings-next-previous-song = Sonraki / önceki şarkı
 settings-ctrl = Ctrl
-settings-volume-up-down = Sesi artırma/azaltma
 settings-shortcut-seek = Şarkıda 5 saniye geri / ileri
 settings-shortcut-command-palette = Komut paleti: sayfalar, ayarlar, oynatma listeleri ve eylemler
 settings-search = Ara

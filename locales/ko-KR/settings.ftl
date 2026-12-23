@@ -415,7 +415,6 @@ settings-play-pause = 재생/일시정지
 settings-space = 우주
 settings-next-previous-song = 다음/이전곡
 settings-ctrl = Ctrl
-settings-volume-up-down = 볼륨 업/다운
 settings-shortcut-seek = 곡에서 5초 뒤로 / 앞으로
 settings-shortcut-command-palette = 명령 팔레트: 페이지, 설정, 재생 목록 및 작업
 settings-search = 찾다

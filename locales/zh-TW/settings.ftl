@@ -510,7 +510,6 @@ settings-play-pause = 播放 / 暫停
 settings-space = 空白鍵
 settings-next-previous-song = 下一首 / 上一首歌
 settings-ctrl = Ctrl
-settings-volume-up-down = 調高 / 調低音量
 settings-shortcut-seek = 在歌裡後退 / 前進 5 秒
 settings-shortcut-command-palette = 指令面板：頁面、設定、播放清單和動作
 settings-search = 搜尋

@@ -165,10 +165,11 @@ fn entries(app: &App) -> Vec<Entry> {
                 Page::Home => icon::HOUSE,
                 Page::Explore => icon::COMPASS,
                 Page::Library(LibTab::Downloads) => icon::DOWNLOAD,
+                Page::Library(LibTab::Songs) => icon::THUMBS_UP,
                 _ => icon::LIBRARY,
             };
             let label = super::start_page_label(&page);
-            let detail = if page == Page::Library(LibTab::Songs) { "L" } else { "" };
+            let detail = super::actions::page_key(&page).unwrap_or_default();
             add(Group::Pages, Command::Go(page), &label, detail, glyph);
         }
     }

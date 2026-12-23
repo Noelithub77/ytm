@@ -415,7 +415,6 @@ settings-play-pause = Afspelen / pauzeren
 settings-space = Spatie
 settings-next-previous-song = Volgend / vorig nummer
 settings-ctrl = Ctrl
-settings-volume-up-down = Volume hoger / lager
 settings-shortcut-seek = 5 seconden terug / vooruit in het nummer
 settings-shortcut-command-palette = Opdrachtenpalet (pagina’s, instellingen, afspeellijsten en acties)
 settings-search = Zoeken

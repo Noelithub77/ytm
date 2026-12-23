@@ -415,7 +415,6 @@ settings-play-pause = 再生 / 一時停止
 settings-space = Space
 settings-next-previous-song = 次の曲 / 前の曲
 settings-ctrl = Ctrl
-settings-volume-up-down = 音量を上げる / 下げる
 settings-shortcut-seek = 曲を 5 秒戻す / 進める
 settings-shortcut-command-palette = コマンド パレット（ページ、設定、プレイリスト、操作）
 settings-search = 検索

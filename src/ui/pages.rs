@@ -1800,9 +1800,10 @@ fn more_link(ui: &mut Ui, label: &str) -> bool {
 // ------------------------------------------------------------------ library
 
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
-    // History has its own sidebar entry, so it's a page of its own: no Library tabs.
-    if tab == LibTab::History {
-        page_title(ui, tr!("nav-history"));
+    // Liked songs and History have their own sidebar entries, so they're pages of their
+    // own: no Library tabs.
+    if matches!(tab, LibTab::Songs | LibTab::History) {
+        page_title(ui, tab.label());
     } else {
         page_title(ui, tr!("nav-library"));
         ui.add_space(12.0);
@@ -1816,7 +1817,7 @@ fn library_tabs(app: &mut App, ui: &mut Ui, tab: LibTab) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let podcasts = app.show_podcasts;
-        for t in LibTab::ALL.into_iter().filter(|t| *t != LibTab::History && (podcasts || *t != LibTab::Podcasts)) {
+        for t in LibTab::ALL.into_iter().filter(|t| !matches!(t, LibTab::Songs | LibTab::History) && (podcasts || *t != LibTab::Podcasts)) {
             if chip(ui, t.label(), tab == t).clicked() {
                 // Tabs swap in place (no history entry); the current one refreshes.
                 if tab == t {
@@ -4011,12 +4012,15 @@ fn settings_shortcuts(ui: &mut Ui) {
         let keys: &[(&str, &[&str])] = &[
             (tr!("settings-play-pause"), &[tr!("settings-space")]),
             (tr!("settings-next-previous-song"), &[tr!("settings-ctrl"), "→ / ←"]),
-            (tr!("settings-volume-up-down"), &[tr!("settings-ctrl"), "↑ / ↓"]),
+            (tr!("settings-shortcut-sidebar"), &[tr!("settings-ctrl"), "↑ / ↓"]),
             (tr!("settings-shortcut-seek"), &["← / →"]),
             (tr!("settings-shortcut-command-palette"), &[tr!("settings-ctrl"), "K"]),
             (tr!("settings-search"), &[tr!("settings-ctrl"), "F"]),
             (tr!("settings-shortcut-find-in-list"), &[tr!("settings-ctrl"), tr!("settings-shift"), "F"]),
+            (tr!("settings-home"), &["."]),
             (tr!("nav-liked-songs"), &["L"]),
+            (tr!("nav-history"), &["H"]),
+            (tr!("nav-charts"), &["C"]),
             (tr!("settings-shortcut-queue"), &["Q"]),
             (tr!("settings-shortcut-full-screen"), &["F / F11"]),
             (tr!("settings-shortcut-video-fill"), &["Z"]),

@@ -415,7 +415,6 @@ settings-play-pause = تشغيل / إيقاف مؤقت
 settings-space = مسافة
 settings-next-previous-song = الأغنية التالية / السابقة
 settings-ctrl = Ctrl
-settings-volume-up-down = رفع / خفض مستوى الصوت
 settings-shortcut-seek = الرجوع / التقديم 5 ثوانٍ في الأغنية
 settings-shortcut-command-palette = لوحة الأوامر: الصفحات, الإعدادات, قوائم التشغيل والإجراءات
 settings-search = بحث

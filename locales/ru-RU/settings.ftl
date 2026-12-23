@@ -415,7 +415,6 @@ settings-play-pause = Воспроизведение / пауза
 settings-space = Пробел
 settings-next-previous-song = Следующий / предыдущий трек
 settings-ctrl = Ctrl
-settings-volume-up-down = Громче / тише
 settings-shortcut-seek = На 5 секунд назад / вперёд в треке
 settings-shortcut-command-palette = Палитра команд (страницы, настройки, плейлисты и действия)
 settings-search = Поиск

@@ -100,6 +100,18 @@ pub enum Page {
     Jam,
 }
 
+impl Page {
+    /// The liked songs: the sidebar's page, or the same list opened as a playlist (from
+    /// Speed dial).
+    pub(super) fn is_liked(&self) -> bool {
+        match self {
+            Self::Library(tab) => *tab == LibTab::Songs,
+            Self::Playlist(id) => id == LIKED_MUSIC,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LibTab {
     Playlists,
@@ -172,8 +184,8 @@ fn start_page_label(page: &Page) -> String {
     match page {
         Page::Explore => crate::tr!("nav-explore").to_owned(),
         Page::Charts => crate::tr!("nav-charts").to_owned(),
-        // A sidebar page of its own, not a Library tab.
-        Page::Library(LibTab::History) => crate::tr!("nav-history").to_owned(),
+        // Sidebar pages of their own, not Library tabs.
+        Page::Library(tab @ (LibTab::Songs | LibTab::History)) => tab.label().to_owned(),
         Page::Library(tab) => crate::tr!("nav-library-section", tab = tab.label()),
         _ => crate::tr!("settings-home").to_owned(),
     }

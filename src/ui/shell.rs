@@ -630,13 +630,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         // open all the way.
         let x0 = rect.left();
         // Its single-key shortcut, shown at the end of the open sidebar's row.
-        let keys = &super::actions::PAGE_KEYS;
-        let key = match page {
-            Page::Home => Some(keys[0].1),
-            Page::Library(LibTab::History) => Some(keys[1].1),
-            Page::Charts => Some(keys[2].1),
-            _ => None,
-        };
+        let key = super::actions::page_key(&page);
         let room = rect.right() - item.side_margin - 8.0 - (x0 + 48.0 + item.slide) - if key.is_some() { 30.0 } else { 0.0 };
         let font = if selected { theme::semibold(15.0) } else { theme::regular(15.0) };
         // Cut at its logical end in a right-to-left language too.
@@ -646,11 +640,17 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let under = (item.rail_labels && t > 0.5).then(|| widgets::galley_based(ui, label, theme::regular(10.5), Color32::PLACEHOLDER, rect.width() - 2.0 * item.side_margin - 4.0, widgets::ui_base()));
         let under_cut = under.as_ref().is_some_and(|g| widgets::is_elided(g, label));
         let full = ((collapsed && !item.rail_labels) || under_cut || (t < 0.01 && widgets::is_elided(&text, label))).then_some(label);
+        // The rail has no room for the key, so its tooltip names it.
+        let full = match key {
+            Some(key) if collapsed => Some(crate::tr!("player-with-shortcut", action = label, key = key)),
+            _ => full.map(str::to_owned),
+        };
         // Clicking the page you're on reloads it; say so where that loads anything.
         let refresh = (page == p && (matches!(page, Page::Home | Page::Explore | Page::Charts) || (logged_in && matches!(page, Page::Library(_))))).then(|| crate::tr!("nav-refresh-shortcut"));
         let tip = match (full, refresh) {
             (Some(l), Some(r)) => Some(format!("{l}\n{r}")),
-            (Some(s), None) | (None, Some(s)) => Some(s.to_owned()),
+            (Some(l), None) => Some(l),
+            (None, Some(r)) => Some(r.to_owned()),
             (None, None) => None,
         };
         if let Some(tip) = tip {
@@ -697,6 +697,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         if resp.clicked() {
             *go_to = Some(page);
         }
+        resp
     };
     let expanded_nav = |ui: &mut Ui, glyph: NavIcon, label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
         if t >= 0.99 {
@@ -717,9 +718,26 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     };
     nav(ui, NavIcon::Font(icon::HOUSE), crate::tr!("settings-home"), Page::Home, p == Page::Home, &mut go_to);
     expanded_nav(ui, NavIcon::Font(icon::COMPASS), crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), &mut go_to);
-    nav(ui, NavIcon::Font(icon::LIBRARY), crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(t) if t != LibTab::History), &mut go_to);
+    let liked = nav(ui, NavIcon::Font(icon::THUMBS_UP), crate::tr!("nav-liked-songs"), Page::Library(LibTab::Songs), p.is_liked(), &mut go_to);
+    // It stands in for the playlist's row, so it has its menu and takes dragged songs too.
+    let playlists = app.library.as_ref().map(|l| &l.playlists).or(app.sidebar_cache.as_ref());
+    if let Some(c) = playlists.and_then(|l| l.iter().find(|c| is_liked_music(c))) {
+        liked.context_menu(|ui| widgets::card_menu_contents(ui, c, false, None, &mut app.actions));
+    }
+    if logged_in {
+        match row_drag::target(ui, &mut app.row_drag, liked.rect) {
+            Some(row_drag::Over::Held) => drop_highlight(ui, liked.rect.shrink2(vec2(item.side_margin, 0.0)), look.radius, accent),
+            Some(row_drag::Over::Dropped(t)) => {
+                app.actions.push(Action::Like(t, true));
+                app.toast(crate::tr!("status-added-liked"));
+            }
+            None => {}
+        }
+    }
     nav(ui, NavIcon::Font(icon::HISTORY), crate::tr!("nav-history"), Page::Library(LibTab::History), p == Page::Library(LibTab::History), &mut go_to);
     nav(ui, NavIcon::Path(TRENDING_UP), crate::tr!("nav-charts"), Page::Charts, p == Page::Charts, &mut go_to);
+    let in_library = matches!(p, Page::Library(t) if !matches!(t, LibTab::Songs | LibTab::History));
+    nav(ui, NavIcon::Font(icon::LIBRARY), crate::tr!("nav-library"), Page::Library(LibTab::Playlists), in_library, &mut go_to);
     let jam_label = match app.jam.member_count() {
         n if app.jam.active() && n > 0 => crate::tr!("jam-listening-count", count = n),
         _ => crate::tr!("nav-listen-together").to_owned(),
@@ -824,16 +842,20 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 return;
             };
             // A song dragged out of a list goes into the playlist it's let go on: your own
-            // playlists (the ones "Add to playlist" offers) and Liked Music.
+            // playlists (the ones "Add to playlist" offers).
             row_drag::scroll_targets(ui, &app.row_drag);
             let mut dropped = None;
             for i in super::collections::pinned_first(&app.pinned, playlists, 0..playlists.len()) {
                 let c = &playlists[i];
+                // It has its own row in the nav above.
+                if is_liked_music(c) {
+                    continue;
+                }
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let takes = matches!(&c.target, Target::Playlist(id) if id.starts_with("PL") || id == "LM");
+                let takes = matches!(&c.target, Target::Playlist(id) if id.starts_with("PL"));
                 let over = if takes { row_drag::target(ui, &mut app.row_drag, rect) } else { None };
                 if let (Some(row_drag::Over::Dropped(t)), Target::Playlist(id)) = (&over, &c.target) {
                     dropped = Some((id.clone(), t.clone()));
@@ -847,8 +869,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 let pinned = matches!(&c.target, Target::Playlist(id) if app.pinned.contains(id));
                 ui.painter().rect_filled(rect, theme::corner(8.0), theme::glass(0.05 * h + if selected { 0.08 } else { 0.0 }));
                 if matches!(over, Some(row_drag::Over::Held)) {
-                    ui.painter().rect_filled(rect, theme::corner(8.0), theme::with_alpha(accent, 0.18));
-                    ui.painter().rect_stroke(rect, theme::corner(8.0), egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+                    drop_highlight(ui, rect, theme::corner(8.0), accent);
                 }
                 // Right-click: the menu a playlist's card has.
                 resp.context_menu(|ui| widgets::card_menu_contents(ui, c, false, Some(pinned), &mut app.actions));
@@ -893,13 +914,8 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     app.actions.push(Action::Open(c.target.clone()));
                 }
             }
-            match dropped {
-                Some((id, t)) if id == "LM" => {
-                    app.actions.push(Action::Like(t, true));
-                    app.toast(crate::tr!("status-added-liked"));
-                }
-                Some((playlist_id, t)) => app.add_to_playlist(playlist_id, &[t], crate::ytm::Duplicates::Ask),
-                None => {}
+            if let Some((playlist_id, t)) = dropped {
+                app.add_to_playlist(playlist_id, &[t], crate::ytm::Duplicates::Ask);
             }
         });
     });
@@ -937,6 +953,17 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     if let Some(page) = go_to {
         app.actions.push(Action::Go(page));
     }
+}
+
+fn is_liked_music(c: &Card) -> bool {
+    matches!(&c.target, Target::Playlist(id) if id == super::lists::LIKED_MUSIC)
+}
+
+/// A row that takes the song held over it.
+fn drop_highlight(ui: &Ui, rect: Rect, radius: impl Into<egui::CornerRadius>, accent: Color32) {
+    let radius = radius.into();
+    ui.painter().rect_filled(rect, radius, theme::with_alpha(accent, 0.18));
+    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
 }
 
 /// The sidebar's edge, held.

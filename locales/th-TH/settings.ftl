@@ -415,7 +415,6 @@ settings-play-pause = เล่น / หยุดชั่วคราว
 settings-space = อวกาศ
 settings-next-previous-song = เพลงถัดไป/ก่อนหน้า
 settings-ctrl = กดปุ่มควบคุม
-settings-volume-up-down = เพิ่ม / ลดระดับเสียง
 settings-shortcut-seek = ถอย / ไปข้างหน้า 5 วินาทีในเพลง
 settings-shortcut-command-palette = ชุดคำสั่ง: หน้า การตั้งค่า เพลย์ลิสต์ และการดำเนินการ
 settings-search = ค้นหา

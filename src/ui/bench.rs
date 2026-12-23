@@ -531,15 +531,19 @@ fn shortcuts_e_opens_history_and_arrows_control_now_playing() {
     h.key(Key::L);
     assert_eq!(h.app.page, Page::Home);
 
-    // Ctrl+Down / Ctrl+Up step through sidebar tabs (Home -> Library -> History -> Charts).
+    // Ctrl+Down / Ctrl+Up step through sidebar tabs (Home -> Liked -> History -> Charts -> Library).
     h.key_mods(Key::ArrowDown, Modifiers::CTRL);
-    assert_eq!(h.app.page, Page::Library(LibTab::Playlists));
+    assert_eq!(h.app.page, Page::Library(LibTab::Songs));
     h.key_mods(Key::ArrowDown, Modifiers::CTRL);
     assert_eq!(h.app.page, Page::Library(LibTab::History));
     h.key_mods(Key::ArrowDown, Modifiers::CTRL);
     assert_eq!(h.app.page, Page::Charts);
     h.key_mods(Key::ArrowDown, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Library(LibTab::Playlists));
+    h.key_mods(Key::ArrowDown, Modifiers::CTRL);
     assert_eq!(h.app.page, Page::Home);
+    h.key_mods(Key::ArrowUp, Modifiers::CTRL);
+    assert_eq!(h.app.page, Page::Library(LibTab::Playlists));
     h.key_mods(Key::ArrowUp, Modifiers::CTRL);
     assert_eq!(h.app.page, Page::Charts);
     h.key_mods(Key::ArrowUp, Modifiers::CTRL);
