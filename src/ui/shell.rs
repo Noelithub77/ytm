@@ -640,9 +640,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let under = (item.rail_labels && t > 0.5).then(|| widgets::galley_based(ui, label, theme::regular(10.5), Color32::PLACEHOLDER, rect.width() - 2.0 * item.side_margin - 4.0, widgets::ui_base()));
         let under_cut = under.as_ref().is_some_and(|g| widgets::is_elided(g, label));
         let full = ((collapsed && !item.rail_labels) || under_cut || (t < 0.01 && widgets::is_elided(&text, label))).then_some(label);
-        // The rail has no room for the key, so its tooltip names it.
+        // The rail has no room for the keys, so its tooltip names them.
         let full = match key {
-            Some(key) if collapsed => Some(crate::tr!("player-with-shortcut", action = label, key = key)),
+            Some((key, alt)) if collapsed => Some(crate::tr!("player-with-shortcut", action = label, key = format!("{key} / {alt}"))),
             _ => full.map(str::to_owned),
         };
         // Clicking the page you're on reloads it; say so where that loads anything.
@@ -688,7 +688,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             };
             let at = pos2(x0 + 48.0 + slid, rect.center().y - text.size().y / 2.0);
             ui.painter().galley(at, text, theme::with_alpha(fg, a * lerp(idle..=1.0, (h + s).min(1.0))));
-            if let Some(key) = key {
+            if let Some((key, _)) = key {
                 let cap = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(20.0, 20.0));
                 ui.painter().rect_filled(cap, 5.0, theme::glass(0.08 * a));
                 ui.painter().text(cap.center(), egui::Align2::CENTER_CENTER, key, theme::semibold(11.5), theme::with_alpha(theme::text_dim(), a * 0.9));

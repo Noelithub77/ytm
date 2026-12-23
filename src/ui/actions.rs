@@ -12,13 +12,15 @@ use super::queue::QueueFill;
 use super::undo::Undo;
 use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, jam, palette, transfer};
 
-/// The key that opens `page` ([`App::page_shortcuts`]), as the sidebar and palette show it.
-pub(super) fn page_key(page: &Page) -> Option<&'static str> {
+/// The keys that open `page` ([`App::page_shortcuts`]), on its own and with Alt, as the
+/// sidebar and palette show them.
+pub(super) fn page_key(page: &Page) -> Option<(&'static str, &'static str)> {
     match page {
-        Page::Home => Some("."),
-        Page::Library(LibTab::Songs) => Some("L"),
-        Page::Library(LibTab::History) => Some("H"),
-        Page::Charts => Some("C"),
+        Page::Home => Some((".", "Alt+.")),
+        Page::Library(LibTab::Songs) => Some(("L", "Alt+L")),
+        Page::Library(LibTab::History) => Some(("H", "Alt+H")),
+        // Alt+C is the desktop's own on Noel's Hyprland, so it never gets here.
+        Page::Charts => Some(("C", "Alt+G")),
         _ => None,
     }
 }
@@ -771,9 +773,9 @@ impl App {
         }
     }
 
-    /// `.`, L (or Alt+L), H (or E) and C go to Home, Liked songs, History and Charts
-    /// ([`page_key`]): once per press, never while typing. Pressing one on its own page
-    /// toggles back to Home. Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+Down / Ctrl+Up step through
+    /// `.`, L, H (or E) and C, with or without Alt, and Alt+G, go to Home, Liked songs, History
+    /// and Charts ([`page_key`]): once per press, never while typing. Pressing one on its own
+    /// page toggles back to Home, and on Home to the page before it. Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+Down / Ctrl+Up step through
     /// the sidebar tabs in its order, round and round, taken first so Tab doesn't move focus.
     fn page_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
@@ -797,11 +799,10 @@ impl App {
         let typing = ctx.egui_wants_keyboard_input();
         let editing = ctx.text_edit_focused();
         let to = ctx.input_mut(|i| {
-            let pressed_with = |i: &egui::InputState, key: Key, alt: bool| {
-                !typing
-                    && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: which, pressed: true, repeat: false, modifiers, .. } if *which == key && !modifiers.ctrl && (alt || !modifiers.alt) && !modifiers.command))
+            let press = |i: &egui::InputState, key: Key, needs_alt: bool| {
+                !typing && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: which, pressed: true, repeat: false, modifiers, .. } if *which == key && !modifiers.ctrl && !modifiers.command && (modifiers.alt || !needs_alt)))
             };
-            let pressed = |i: &egui::InputState, key: Key| pressed_with(i, key, false);
+            let pressed = |i: &egui::InputState, key: Key| press(i, key, false);
             // Extra Shift is ignored when matching, so the shifted one goes first.
             if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || (!editing && i.consume_key(Modifiers::CTRL, Key::ArrowUp)) {
                 Some(TABS[at.map_or(TABS.len() - 1, |n| (n + TABS.len() - 1) % TABS.len())].clone())
@@ -809,9 +810,9 @@ impl App {
                 Some(TABS[at.map_or(0, |n| (n + 1) % TABS.len())].clone())
             } else if pressed(i, Key::E) || pressed(i, Key::H) {
                 Some(if at == Some(2) { Page::Home } else { Page::Library(LibTab::History) })
-            } else if pressed(i, Key::C) {
+            } else if pressed(i, Key::C) || press(i, Key::G, true) {
                 Some(if at == Some(3) { Page::Home } else { Page::Charts })
-            } else if pressed_with(i, Key::L, true) {
+            } else if pressed(i, Key::L) {
                 Some(if at == Some(1) { Page::Home } else { Page::Library(LibTab::Songs) })
             } else if pressed(i, Key::Period) {
                 Some(Page::Home)
@@ -819,8 +820,10 @@ impl App {
                 None
             }
         });
-        if let Some(page) = to {
-            self.go(page);
+        match to {
+            Some(Page::Home) if at == Some(0) => self.nav_back(ctx),
+            Some(page) => self.go(page),
+            None => {}
         }
     }
 

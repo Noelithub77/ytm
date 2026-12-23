@@ -531,6 +531,27 @@ fn shortcuts_e_opens_history_and_arrows_control_now_playing() {
     h.key(Key::L);
     assert_eq!(h.app.page, Page::Home);
 
+    // With Alt they toggle just the same. Charts' is G, which does nothing alone.
+    h.key_mods(Key::H, Modifiers::ALT);
+    assert_eq!(h.app.page, Page::Library(LibTab::History));
+    h.key_mods(Key::H, Modifiers::ALT);
+    assert_eq!(h.app.page, Page::Home);
+    h.key(Key::G);
+    assert_eq!(h.app.page, Page::Home);
+    h.key_mods(Key::G, Modifiers::ALT);
+    assert_eq!(h.app.page, Page::Charts);
+
+    // On Home, its key goes back to the page before, and stays put with none before it.
+    h.key_mods(Key::Period, Modifiers::ALT);
+    assert_eq!(h.app.page, Page::Home);
+    h.key(Key::Period);
+    assert_eq!(h.app.page, Page::Charts);
+    h.key(Key::Period);
+    assert_eq!(h.app.page, Page::Home);
+    h.app.back.clear();
+    h.key(Key::Period);
+    assert_eq!(h.app.page, Page::Home);
+
     // Ctrl+Down / Ctrl+Up step through sidebar tabs (Home -> Liked -> History -> Charts -> Library).
     h.key_mods(Key::ArrowDown, Modifiers::CTRL);
     assert_eq!(h.app.page, Page::Library(LibTab::Songs));

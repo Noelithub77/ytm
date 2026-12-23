@@ -169,7 +169,7 @@ fn entries(app: &App) -> Vec<Entry> {
                 _ => icon::LIBRARY,
             };
             let label = super::start_page_label(&page);
-            let detail = super::actions::page_key(&page).unwrap_or_default();
+            let detail = super::actions::page_key(&page).map_or("", |(key, _)| key);
             add(Group::Pages, Command::Go(page), &label, detail, glyph);
         }
     }
