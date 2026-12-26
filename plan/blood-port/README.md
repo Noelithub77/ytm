@@ -18,6 +18,10 @@ Goal: the Rust app's interface and behaviour in Blood, with a faster interface a
 | Recognizing songs | `recognize/`, about 1,050 |
 | Light mode, accent, font and size choices, the 29 other themes | `theme.rs`, `preset.rs`, `assets/themes/` |
 | Uploads, animation speed, NetEase lyrics, a folder for each downloaded list, 256 kbps audio | |
+| Mouse and touch: middle-click autoscroll, A-B repeat, swiping the player bar | `ui/autoscroll.rs`, `ui/ab_loop.rs`, `ui/bar_swipe.rs` |
+| Ratings: safe liked songs (hold to remove), dim disliked songs, dislike skips | `ui/ratings.rs` |
+| Settings: page zoom, open when you sign in, proxy, clear cache, Restricted Mode, app icons, flat background, frosted glass, playlist collaborators | `proxy.rs`, `autostart.rs`, `appicon.rs`, `ui/dialogs.rs` |
+| The 20 languages besides English, Stream Deck, shortcuts of the app's own that work system-wide | `locales/`, `remote.rs`, `hotkeys.rs` |
 
 The mouse's side buttons aren't reported by the toolkit. Last.fm needs an API key at build, which this machine's Rust build doesn't have either.
 
