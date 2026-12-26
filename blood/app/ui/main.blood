@@ -8,7 +8,7 @@ priv const TITLE: str = "YTM Blood"
 
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
     sh.window_with(.Main, TITLE, ui.app.WindowSpec {
-        kind: .Standard { visible: !s.hidden, initial_size: ui.app.Size.new(s.w, s.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        kind: .Standard { visible: !s.hidden, initial_size: ui.app.Size.new(s.w, s.h), min: .Some(if s.mini { ui.app.Size.new(300.0, 90.0) } else { ui.app.Size.new(720.0, 480.0) }) }
         capacity: 2048
     })
     sh.on_change { w => .Window { w: w.w, h: w.h, scale: w.scale, focused: w.focused } }
@@ -46,6 +46,8 @@ struct Loop {
     told: u64 = 0
     tray: str = ""
     film: str = ""
+    /// The background has the video's colours.
+    lit: bool = false
     /// The cover the background was last made from.
     sky: str = ""
 }
@@ -233,6 +235,7 @@ priv fn Loop.slides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) n
 /// The background's pieces of the window: x, y, width, height, and how dark a pane it lies under.
 fn sky_pieces(s: State) -> Vec<(f32, f32, f32, f32, f32)> {
     let h = s.h - BAR_H
+    if s.mini { return [(0.0, 0.0, 0.0, h, 0.0), (0.0, 0.0, 0.0, h, 0.0), (0.0, 0.0, 0.0, h, 0.0), (0.0, 0.0, s.w, s.h, 0.3), (0.0, 0.0, 0.0, h, 0.0)] }
     let (a, q) = (round_to(s.side_w, s.scale), round_to(s.queue_w, s.scale))
     [(a, 0.0, max0(s.w - a - q), h, 0.0), (0.0, 0.0, a, h, 0.3), (s.w - q, 0.0, q, h, 0.42), (0.0, h, s.w, BAR_H, 0.55), (0.0, 0.0, s.w, h, 0.0)]
 }
@@ -251,7 +254,7 @@ priv fn Loop.skies(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) ne
         if w < 1.0 || (if i == 4 { !s.now && s.now_x == 0.0 } else { i != 3 && s.now_x >= 1.0 }) { continue }
         let (nw, nh) = (between(w * 160.0 / s.w, 12.0, 160.0).to_u32(), between(h * 90.0 / s.h, 12.0, 90.0).to_u32())
         let b = Vec.filled<u8>((nw * nh * 4).to_u64(), 0)
-        if Host.sky(mut b, nw, nh, moving, i.to_u32(), [x / s.w, y / s.h, w / s.w, h / s.h, dark]) == 0 { continue }
+        if Host.sky(mut b, nw, nh, moving, i.to_u32(), [x / s.w, y / s.h, w / s.w, h / s.h, dark, s.num("bg_brightness").to_f32(), s.num("bg_speed").to_f32(), if s.on("dim_bright") { 1.0 } else { 0.0 }]) == 0 { continue }
         r.with_window(.Main) { mut w => s.sky[i] = w.replace_image(s.sky[i], b, nw.to_u64(), nh.to_u64()) }
         r.invalidate(.Main)
     }
@@ -306,6 +309,7 @@ fn command(mut s: State, line: str) -> Msg {
         "seek_by" => .SeekBy { by: num ?? 0.0 }
         "quit" => .Quit
         "window" => .Show { on: s.hidden }
+        "mini" => .Mini
         "raise" => .Show { on: true }
         "open" => .Follow { text: str_at(v, "url") }
         _ => .Nothing
@@ -346,6 +350,11 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
         s.asks = []
         Host.ask()
     }
+    if s.resize {
+        s.resize = false
+        let film = s.mini && s.filmed()
+        Host.window_small(if s.mini { 1 } else { 0 }, if film { 480 } else { MINI_W.to_u32() }, if film { 270 } else { MINI_H.to_u32() })
+    }
     if s.paste {
         s.paste = false
         let text: str = ""
@@ -365,7 +374,7 @@ fn keep_prefs(s: State) needs { Host } { let _ = Host.store_put("prefs", std.jso
 
 fn load_state() -> State needs { Host, std.sys.Env } {
     let prefs = std.json.decode<Prefs>(stored("prefs")) catch { _ => import_prefs() }
-    if prefs.imported < 6 { import_settings(mut prefs, prefs.imported) }
+    if prefs.imported < 7 { import_settings(mut prefs, prefs.imported) }
     let s = State.new(prefs)
     // The first frame shows what was there last time.
     for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }
@@ -379,6 +388,7 @@ fn load_state() -> State needs { Host, std.sys.Env } {
     s.save_as()
     s.asks.push(.Files)
     s.asks.push(.Brainz)
+    if s.on("pick_up_queue") { s.asks.push(.Elsewhere) }
     s.asks.push(.Channels)
     let first = s.first_page()
     if first != s.page { s.page = first.clone(); s.asks.push(.Open { key: if first == "charts" { "charts:${s.place()}" } else { first }, force: false }) }

@@ -96,6 +96,7 @@ fn import_settings(mut p: Prefs, had: u32) needs { Host } {
     if file.len() == 0 { return }
     let left = std.json.Value.parse(ron_text(file, "resume_points")) ?? .Null
     if p.points.len() == 0 && left.is_array() { for i in 0..left.len() { if left.at_view(i) is .Some(x) { p.points.push(Link { name: str_at(x, "0"), id: "${number_at(x, "1").to_u64()}" }) } } }
+    if p.listened == 0 { p.listened = std.num.parse_u64(ron_text(file, "listened_at")) ?? 0 }
     if p.word_pins.len() == 0 { p.word_pins = members(ron_text(file, "lyric_pins")) }
     if p.shifts.len() == 0 { p.shifts = members(ron_text(file, "lyric_song_offsets")) }
     for x in all_settings() {

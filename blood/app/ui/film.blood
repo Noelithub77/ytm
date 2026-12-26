@@ -20,11 +20,13 @@ fn State.film_shown(s: State) -> bool { s.film.ready && s.film.of == s.playing_i
 /// Starts and stops the pictures with Now playing, and takes in each new frame.
 fn Loop.films(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost } {
     let t = s.song() ?? Track {}
-    let open = s.now && !s.hidden && t.id.len() > 0
+    let open = (s.now || (s.mini && s.filmed())) && !s.hidden && t.id.len() > 0
     let want: str = if !open { "" } else if s.filmed() { "video:${t.id}:${s.setting("video_quality")}" } else if s.on("animated_covers") { "clip:${t.id}" } else { "" }
     if want != l.film {
         l.film = want.clone()
         if s.film.of.len() > 0 || s.film.ready { Host.video("", 0, 0); s.film.ready = false; s.film.of = ""; s.dirty = true }
+        // The background goes back to the cover's colours.
+        if l.lit { l.lit = false; l.sky = ""; s.dirty = true }
         if want.starts_with("video:") { s.asks.push(.Film { track: t.clone(), tall: std.num.parse_u64(s.setting("video_quality")) ?? 720 }) }
         else if want.len() > 0 { s.asks.push(.Clip { track: t.clone() }) }
     }
@@ -37,7 +39,9 @@ fn Loop.films(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs {
     if size == 0 { return }
     let (w, h) = ((size >> 32).to_u32(), (size & 0xFFFFFFFF).to_u32())
     let b = Vec.filled<u8>((w * h * 4).to_u64(), 0)
-    if Host.video_take(mut b) == 0 { return }
+    let glow = s.on("ambient_light") && !s.film.clip
+    if Host.video_take(mut b, if glow { 1 } else { 0 }) == 0 { return }
+    if glow { l.lit = true }
     r.with_window(.Main) { mut win =>
         s.film.image = .Some(if s.film.image is .Some(old) { win.replace_image(old, b, w.to_u64(), h.to_u64()) } else { win.upload_image(b, w.to_u64(), h.to_u64()) })
     }
@@ -48,7 +52,7 @@ fn Loop.films(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs {
 }
 
 fn State.film_in(mut s: State, id: str, url: str, loop_: bool) needs { Host } {
-    if id != s.playing_id() || !s.now || loop_ == s.filmed() { return }
+    if id != s.playing_id() || !(s.now || s.mini) || loop_ == s.filmed() { return }
     s.film.of = id.clone()
     s.film.clip = loop_
     s.film.ready = false

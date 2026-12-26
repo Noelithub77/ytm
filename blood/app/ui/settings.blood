@@ -57,12 +57,18 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Lyrics", key: "lyric_weight", name: "Text weight", kind: .Choice { options: [("regular", "Regular"), ("medium", "Medium"), ("semi_bold", "Semibold"), ("extra_bold", "Extra bold")] }, first: "semi_bold" }
         Setting { tab: "Lyrics", key: "lyric_offset", name: "Timing", about: "For headphones that play late. One song's own is in its lyrics menu", kind: .Slide { lo: -2.0, hi: 2.0, step: 0.1 } }
         Setting { tab: "Lyrics", key: "lyric_providers", name: "Sources", about: "The first that has the song is shown", kind: .Sources, first: "" }
-        Setting { tab: "Playback", key: "close_to_tray", name: "Keep playing when closed", about: "Closing the window leaves an icon in the tray. Ctrl+Q quits" }
+        Setting { tab: "Playback", key: "close_to_tray", name: "Keep playing when closed", about: "Closing the window leaves an icon in the tray, which can quit it" }
         Setting { tab: "Playback", key: "show_video", name: "Music videos", about: "Play as moving video in Now playing" }
         Setting { tab: "Playback", key: "video_quality", name: "Video quality", kind: .Choice { options: [("360", "360p"), ("480", "480p"), ("720", "720p"), ("1080", "1080p")] }, first: "720", needs: "show_video" }
         Setting { tab: "Playback", key: "play_songs", name: "Songs, not music videos", about: "A music video plays as its album recording while videos are off", first: "1" }
         Setting { tab: "Look", key: "animated_covers", name: "Animated covers", about: "Some covers move. Sends each song's name to Apple Music" }
         Setting { tab: "Look", key: "centered_search_bar", name: "Search in the middle", about: "Of the top bar" }
+        Setting { tab: "Playback", key: "pick_up_queue", name: "Queue from other devices", about: "Brings in what you last played on your phone, paused. Needs Premium", first: "1" }
+        Setting { tab: "Library", key: "podcasts", name: "Podcasts", about: "In search, and the ones saved in your library" }
+        Setting { tab: "Look", key: "ambient_light", name: "Ambient light", about: "The background takes the video's colors", first: "1", needs: "show_video" }
+        Setting { tab: "Look", key: "bg_brightness", name: "Background brightness", kind: .Slide { lo: 0.5, hi: 2.0, step: 0.1 }, first: "1" }
+        Setting { tab: "Look", key: "bg_speed", name: "Background speed", kind: .Slide { lo: 0.25, hi: 3.0, step: 0.25 }, first: "1", needs: "anim_bg" }
+        Setting { tab: "Look", key: "dim_bright", name: "Dim bright covers", about: "Keeps text over a bright cover easy to read", first: "1" }
         Setting { tab: "Look", key: "time_left", name: "Show the time left", about: "In place of the song's length" }
         Setting { tab: "Look", key: "anim_bg", name: "Animated background", about: "The cover's colors drift while music plays", first: "1" }
         Setting { tab: "Look", key: "reactive_bg", name: "Pulse with the music", about: "The background swells with the beat", first: "1", needs: "anim_bg" }
@@ -195,7 +201,8 @@ fn value_text(key: str, x: f64) -> str {
         "balance" => if n == 0 { "Center" } else if x < 0.0 { "$plain% left" } else { "$plain% right" }
         "crossfade_secs" => "$plain s"
         "lyric_offset" => shift_text(x)
-        "lyric_scale" | "lyric_deco_scale" => "${(x * 100.0 + 0.5).to_u64()}%"
+        "bg_speed" => "$plain×"
+        "lyric_scale" | "lyric_deco_scale" | "bg_brightness" => "${(x * 100.0 + 0.5).to_u64()}%"
         "band" => if n == 0 { "0 dB" } else if x > 0.0 { "+$plain dB" } else { "−$plain dB" }
         _ => plain
     }

@@ -346,6 +346,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .Unsave { id } => { s.menu = .None; s.asks.push(.DropFile { id }); s.say("Download removed", mut c) }
         .Follow { text } => s.follow_link(link_in(text), mut c)
         .Paste => s.paste = true
+        .Mini => { s.mini = !s.mini; s.resize = true; s.menu = .None; s.sheet = Sheet {}; s.suggest = false; c.focus(ui.Id.none()) }
         .Twin => s.swap_twin()
         .Channel { page } => { s.menu = .None; if page != s.channel { s.asks.push(.Channel { page }) } }
         .BrainzText { text } => { s.brainz_text = text; s.brainz_why = "" }
@@ -547,6 +548,21 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             s.twin = Twin { of: id, track, late }
             // Music videos aren't shown but their songs are wanted: goes over at the start.
             if s.on("play_songs") && !s.on("show_video") && s.position() < 4.0 { if s.song() is .Some(t) { if t.clip { s.swap_twin() } } }
+        }
+        .Elsewhere { tracks, at, when } => {
+            // The phone's, when it played after anything did here. A minute's slack: plays here reach it too.
+            if !s.on("pick_up_queue") || s.playing || at >= tracks.len() || when <= s.listened + 60 || tracks[at].id == s.playing_id() { return false }
+            let name = tracks[at].title.clone()
+            s.unshuffled = []
+            s.queue = tracks
+            s.at = at
+            s.from = ""
+            s.listened = when
+            s.start()
+            s.playing = false
+            s.start_at = 0.0
+            s.save = true
+            s.say("From your other device: $name", mut c)
         }
         .GoTo { key } => s.go(key)
         .Channels { all, on } => { s.channels = all; s.channel = on }

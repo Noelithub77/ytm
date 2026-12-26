@@ -88,6 +88,8 @@ ICONS = {
     # A dial for the speed, and a moon for the sleep timer.
     0xF10C: lambda p: (stroke(p, arc(9.5, 145, 395)), stroke(p, [(12, 13), (16.2, 8.2)]), dot(p, 12, 13, 1.7)),
     0xF10D: lambda p: stroke(p, [(12 + 9 * math.cos(math.radians(a)), 12 + 9 * math.sin(math.radians(a))) for a in range(0, 271, 6)] + [(12 + 5.0 + 6.4 * math.cos(math.radians(a)) - 0.4, 7.4 + 6.4 * math.sin(math.radians(a))) for a in range(225, 44, -6)] + [(21, 12)]),
+    # A window with a small one in its corner: the mini player.
+    0xF10E: lambda p: (stroke(p, [(10, 19), (4, 19), (3, 18), (3, 6), (4, 5), (20, 5), (21, 6), (21, 11)]), rounded(p, [(14, 15), (21, 15), (21, 19), (14, 19)], 1.0)),
 }
 order = font.getGlyphOrder()
 for code, draw in ICONS.items():

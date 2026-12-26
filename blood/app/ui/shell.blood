@@ -2,6 +2,15 @@
 namespace ytm
 
 fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
+    if s.mini {
+        let bg = if s.sky[3].is_none() { v.style(ui.Style { bg: .Some(ink(BG)) }) } else { ui.StyleId.none() }
+        v.stack("root", ui.Box { w: pt(s.w), h: pt(s.h), style: bg }) { v =>
+            v.image("bar", ui.Size { w: s.w, h: s.h }, s.sky[3])
+            keys(mut v, s)
+            mini_view(mut v, s)
+        }
+        return
+    }
     let (side, queue, now) = (max0(s.side_w), s.queue_w, s.now_x)
     let bg = if s.sky[3].is_none() { v.style(ui.Style { bg: .Some(ink(BG)) }) } else { ui.StyleId.none() }
     v.stack("root", ui.Box { w: pt(s.w), h: pt(s.h), style: bg }) { v =>
@@ -88,6 +97,7 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(.Tab, ui.Mods { cmd: true, shift: true }, .Step { by: -1 })
     v.key(ch('q'), none, .Press { what: "queue" })
     v.key(ch('q'), ctrl, .Quit)
+    v.key(ch('m'), ctrl, .Mini)
     v.key(ch('r'), ctrl, .Press { what: "refresh" })
     v.key(.F { n: 5 }, none, .Press { what: "refresh" })
     v.key(ch('f'), ctrl, .FocusSearch)
@@ -267,7 +277,7 @@ priv fn top_bar(mut v: ui.View<Msg>, s: State, w: f32) {
 fn search_id() -> ui.Id { ui.key("root").child("app").child("body").child("main").child("top").child("search").child("f").child("q") }
 
 /// The seek line across the top of the bar, and its knob.
-priv fn seek_line(mut v: ui.View<Msg>, s: State, w: f32) {
+fn seek_line(mut v: ui.View<Msg>, s: State, w: f32) {
     let total = s.duration().to_f32()
     let at = if s.seeking is .Some(x) { x } else if total > 0.0 { between(s.position().to_f32() / total, 0.0, 1.0) } else { 0.0 }
     // Between ticks the line glides, so it never steps.
@@ -345,6 +355,7 @@ priv fn player_bar(mut v: ui.View<Msg>, s: State) {
                 if third > 300.0 { volume(mut v, s); v.spacer("g2", pt(12.0), pt(1.0)) }
                 if s.on("tempo") { toggle(mut v, s, "tempo", I_SPEED, 40.0, 18.0, s.num("speed") != 1.0 || s.num("transpose") != 0.0 || s.num("reverb") > 0.0, .Sheet { kind: "tempo" }) }
                 if s.sleep.len() > 0 { toggle(mut v, s, "sleep", I_MOON, 40.0, 17.0, true, .MenuAt { menu: Menu { x: s.w - 300.0, y: s.h - BAR_H, kind: "sleep" } }) }
+                if third > 380.0 { toggle(mut v, s, "mini", I_MINI, 40.0, 17.0, false, .Mini) }
                 toggle(mut v, s, "mic", I_MIC, 40.0, 18.0, s.now && s.aside == "lyrics", .LyricsShow)
                 toggle(mut v, s, "queue", I_QUEUE, 40.0, 18.0, s.queue_open, .QueueOpen)
                 toggle(mut v, s, "up", if s.now { I_DOWN } else { I_UP }, 40.0, 18.0, s.now, .Now { open: !s.now })
@@ -438,7 +449,7 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
         v.col("move", ui.Box { w: pt(s.w), h: pt(h), pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { v =>
             v.stack("sheet", ui.Box { w: pt(s.w), h: pt(s.h), style: bg }) { v =>
                 v.image("sky", ui.Size { w: s.w, h: h }, s.sky[4])
-                if s.on("visualizer") { visualizer(mut v, s, h) }
+                if s.on("visualizer") && !(s.film_shown() && !s.film.clip) { visualizer(mut v, s, h) }
                 v.row("in", ui.Box { w: pt(s.w), h: pt(h) }) { v =>
                     v.col("left", ui.Box { w: pt(left), h: pt(h), align: .Center, justify: .Center, gap: 22.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { v =>
                         if s.song() is .Some(t) {

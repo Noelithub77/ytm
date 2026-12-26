@@ -237,3 +237,34 @@ void chores_stop(void) {
     pthread_mutex_unlock(&mu);
     pthread_join(thread, NULL);
 }
+
+// ---- The mini player's window. An app can't size its own on Wayland: Hyprland is asked to.
+
+static void hypr(const char *what) {
+    char line[512];
+    snprintf(line, sizeof line, "hl.dsp.window.%s", what);
+    char *argv[] = { "hyprctl", "dispatch", line, NULL };
+    posix_spawn_file_actions_t quiet;
+    posix_spawn_file_actions_init(&quiet);
+    posix_spawn_file_actions_addopen(&quiet, 1, "/dev/null", O_WRONLY, 0);
+    pid_t pid;
+    if (!posix_spawnp(&pid, argv[0], &quiet, NULL, argv, host_env())) waitpid(pid, NULL, 0);
+    posix_spawn_file_actions_destroy(&quiet);
+}
+void ytmh_window_small(uint32_t on, uint32_t w, uint32_t h) {
+    if (!getenv("HYPRLAND_INSTANCE_SIGNATURE") || getenv("YTM_NO_DESKTOP")) return;
+    // Whether it floated before, from its line in the list of windows.
+    static int floated;
+#define MINE "window = \"class:^(ytm-blood)$\""
+    char s[256];
+    if (on) {
+        FILE *f = popen("hyprctl clients -j | tr -d '\\n' | grep -o '\"floating\": [a-z]*[^{]*\"class\": \"ytm-blood\"' | tail -n 1", "r");
+        *s = 0;
+        if (f) { if (!fgets(s, sizeof s, f)) *s = 0; pclose(f); }
+        floated = !strncmp(s, "\"floating\": true", 16);
+        hypr("float({ action = \"set\", " MINE " })");
+        snprintf(s, sizeof s, "resize({ x = %u, y = %u, " MINE " })", w, h);
+        hypr(s);
+    } else if (!floated) hypr("float({ action = \"unset\", " MINE " })");
+    else hypr("resize({ x = 1280, y = 800, " MINE " })");
+}

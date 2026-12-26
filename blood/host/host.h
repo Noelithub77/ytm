@@ -98,7 +98,9 @@ void ytmh_media(const uint8_t *fields, size_t n, uint32_t playing, double positi
 void ytmh_video(const uint8_t *url, size_t n, uint32_t loop, uint32_t height);
 void ytmh_video_clock(double position, uint32_t playing, double speed);
 uint64_t ytmh_video_size(void);
-int32_t ytmh_video_take(uint8_t *out, size_t n);
+int32_t ytmh_video_take(uint8_t *out, size_t n, uint32_t glow); // `glow`: the background follows it
+void sky_light(const uint8_t *rgbx, size_t stride, uint32_t w, uint32_t h);
+void ytmh_window_small(uint32_t on, uint32_t w, uint32_t h); // to the mini player's size and back (Hyprland)
 void video_stop(void);
 const char *host_gpu(void); // its /dev/dri node, or ""
 char **host_env(void);      // for programs started from here

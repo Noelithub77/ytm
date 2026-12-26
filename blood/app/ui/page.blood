@@ -473,6 +473,7 @@ fn tabs(mut v: ui.View<Msg>, s: State, n: u32) {
     let q = if n == 1 { key_id(s.page) } else { "" }
     let names: Vec<(str, str)> = if n == 0 { [("Playlists", "library:playlists"), ("Albums", "library:albums"), ("Artists", "library:artists"), ("Downloads", "downloads")] }
         else { [("Songs", "search:$q"), ("Albums", "search-albums:$q"), ("Artists", "search-artists:$q"), ("Playlists", "search-playlists:$q")] }
+    if s.on("podcasts") { if n == 0 { names.push(("Podcasts", "library:podcasts")) } else { names.push(("Podcasts", "search-podcasts:$q")); names.push(("Episodes", "search-episodes:$q")) } }
     v.row("tabs", ui.Box { gap: 8.0, h: pt(40.0), align: .Center }) { v =>
         for (name, key) in names { pill(mut v, name, name, s.page == key, .Go { key: key.clone() }) }
     }

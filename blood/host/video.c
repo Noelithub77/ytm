@@ -170,7 +170,8 @@ uint64_t ytmh_video_size(void) {
     pthread_mutex_unlock(&mu);
     return s;
 }
-int32_t ytmh_video_take(uint8_t *out, size_t n) {
+int32_t ytmh_video_take(uint8_t *out, size_t n, uint32_t glow) {
+    static double lit;
     pthread_mutex_lock(&mu);
     size_t row = (size_t)fw * 4, stride = (row + 63) & ~(size_t)63;
     int ok = fresh && n == row * fh;
@@ -179,6 +180,8 @@ int32_t ytmh_video_take(uint8_t *out, size_t n) {
         uint8_t *d = out + y * row;
         for (size_t x = 0; x < fw; x++) { uint32_t p = s[x] | 0xFF000000u; memcpy(d + x * 4, &p, 4); }
     }
+    // As long as the background takes to go from one picture to the next.
+    if (ok && glow && now() - lit > 1.5) { lit = now(); sky_light(front, stride, fw, fh); }
     fresh = 0;
     pthread_mutex_unlock(&mu);
     return ok;

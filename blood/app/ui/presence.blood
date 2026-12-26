@@ -80,6 +80,7 @@ fn Loop.presence(mut l: Loop, mut s: State) needs { Host, std.sys.Clock } {
     let playing = s.playing && t.id.len() > 0 && s.loaded && s.player.loading == 0
     let level: u32 = if !playing { 0 } else if s.on("keep_screen_on") { 2 } else { 1 }
     if level != l.awake { l.awake = level; Host.awake(level) }
+    if playing { s.listened = now_s() }
     // Until a song is heard the last one's card stays.
     if playing || !s.playing {
         let look = discord_card(s.set, t, playing, 0, 0, 0)

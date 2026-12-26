@@ -1,0 +1,68 @@
+/// The mini player: the same window, shrunk to a strip with the song and its controls, or to the
+/// song's video. Ctrl+M switches.
+namespace ytm
+
+const MINI_W: f32 = 420.0
+const MINI_H: f32 = 104.0
+
+fn mini_view(mut v: ui.View<Msg>, s: State) {
+    let shut = v.style(ui.Style { clip_children: true })
+    v.stack("mini", ui.Box { w: pt(s.w), h: pt(s.h), style: shut }) { v =>
+        if s.film_shown() && !s.film.clip && s.h > 140.0 { mini_film(mut v, s) } else { mini_strip(mut v, s) }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Volume { to: s.volume - dy * 0.0008 }), _ => .Pass } }
+}
+
+priv fn mini_controls(mut v: ui.View<Msg>, s: State, color: ui.Color) {
+    button(mut v, "prev", I_BACK, 32.0, 18.0, color, .Prev)
+    let round = v.style(ui.Style { corners: .Circle, bg: .Some(glass(1.0)), hover_bg: .Some(ink(TEXT)) })
+    v.stack("play", ui.Box { w: pt(34.0), h: pt(34.0), style: round }) { v => play_mark(mut v, "m", 34.0, 14.0, s.playing, ink(BG), ui.StyleId.none()) }
+    v.on_click(.Toggle_play)
+    button(mut v, "next", I_NEXT, 32.0, 18.0, color, .Next)
+}
+
+priv fn mini_strip(mut v: ui.View<Msg>, s: State) {
+    let t = s.song() ?? Track {}
+    let side = between(s.h - 28.0, 40.0, 76.0)
+    let w = max0(s.w - side - 42.0)
+    v.row("strip", ui.Box { w: pt(s.w), h: pt(s.h), align: .Center, gap: 14.0, pad: ui.Insets.xy(14.0, 0.0) }) { v =>
+        cover(mut v, s, "c:${t.id}", t.thumb, side, 8.0)
+        v.col("r", ui.Box { w: pt(w), gap: 6.0 }) { v =>
+            v.row("top", ui.Box { w: pt(w), align: .Center }) { v =>
+                v.col("n", ui.Box { w: pt(max0(w - 36.0)), gap: 1.0 }) { v =>
+                    line(mut v, "t", if t.id.len() > 0 { t.title.clone() } else { "Nothing playing" }, SEMI, 14.5, ink(TEXT), max0(w - 44.0))
+                    line(mut v, "a", t.artist_line(), REGULAR, 13.0, ink(DIM), max0(w - 44.0))
+                }
+                button(mut v, "big", I_EXPAND, 32.0, 16.0, ink(DIM), .Mini)
+            }
+            v.row("ctl", ui.Box { w: pt(w), align: .Center, gap: 4.0 }) { v =>
+                mini_controls(mut v, s, ink(DIM))
+                heart(mut v, "like", 32.0, 17.0, s.likes(t.id), ink(s.accent), .LikePlaying)
+                v.space()
+                let time = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(REGULAR, 12.0) }, color: .Some(ink(DIM)), text_align: .Some(.Right) })
+                if w > 250.0 { v.text_box("time", "${clock(s.position().to_u64())} / ${clock(s.duration().to_u64())}", pt(92.0), pt(17.0), time) }
+            }
+        }
+    }
+    v.col("line", ui.Box { w: pt(s.w), h: pt(s.h), justify: .Start }) { v => seek_line(mut v, s, s.w) }
+}
+
+/// The video fills the window; its controls come up under the pointer.
+priv fn mini_film(mut v: ui.View<Msg>, s: State) {
+    let .Some(id) = s.film.image else { return }
+    let shape = s.film.w.to_f32() / max2(s.film.h.to_f32(), 1.0)
+    let (w, h) = if s.w / shape <= s.h { (s.w, s.w / shape) } else { (s.h * shape, s.h) }
+    let black = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 1.0)) })
+    let wash = v.style(ui.Style { gradient: .Some(ui.Gradient { from: shade(0.0), to: shade(0.8), vertical: true }), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    v.stack("film", ui.Box { w: pt(s.w), h: pt(s.h), style: black }) { v =>
+        v.row("at", ui.Box { w: pt(s.w), h: pt(s.h), align: .Center, justify: .Center }) { v => v.image("i", ui.Size { w, h }, id) }
+        v.col("over", ui.Box { w: pt(s.w), h: pt(s.h), justify: .End, style: wash }) { v =>
+            v.row("c", ui.Box { w: pt(s.w), h: pt(54.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 0.0) }) { v =>
+                mini_controls(mut v, s, glass(1.0))
+                v.space()
+                button(mut v, "big", I_EXPAND, 34.0, 17.0, glass(1.0), .Mini)
+            }
+        }
+    }
+    v.on_input { move e => match e.kind { _ => .Pass } }
+}

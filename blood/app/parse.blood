@@ -5,7 +5,8 @@ priv const PAGE_TYPE: str = "browseEndpoint/browseEndpointContextSupportedConfig
 priv const TAB: str = "contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer"
 
 priv fn page_type(run: std.json.Value) -> str { str_at(run, "navigationEndpoint/$PAGE_TYPE") }
-priv fn is_artist(kind: str) -> bool { kind == "MUSIC_PAGE_TYPE_ARTIST" || kind == "MUSIC_PAGE_TYPE_USER_CHANNEL" }
+priv fn is_artist(kind: str) -> bool { kind == "MUSIC_PAGE_TYPE_ARTIST" || kind == "MUSIC_PAGE_TYPE_USER_CHANNEL" || kind == SHOW }
+priv const SHOW: str = "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
 priv fn browse_id(run: std.json.Value) -> str { str_at(run, "navigationEndpoint/browseEndpoint/browseId") }
 
 /// The biggest picture under `path`, asked for at the size the app draws.
@@ -138,6 +139,8 @@ priv fn target(v: std.json.Value, path: str) -> Option<(Kind, str)> {
         "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL" => .Some((.Artist, id))
         "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" => .Some((.Artist, if id.starts_with("MPLA") { id[4..id.len()].clone() } else { id }))
         "MUSIC_PAGE_TYPE_PLAYLIST" => .Some((.Playlist, if id.starts_with("VL") { id[2..id.len()].clone() } else { id }))
+        // A show is a playlist whose id keeps its "MPSP".
+        "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" => .Some((.Playlist, id))
         _ => .None
     }
 }
@@ -215,12 +218,39 @@ priv fn next_token(v: std.json.Value) -> str {
 priv const ITEM_TOKEN: str = "continuationItemRenderer/continuationEndpoint/continuationCommand/token"
 
 /// Song and card rows of a list at `path`, into `p`.
+/// A podcast's episode: its show stands where a song has its artist.
+priv fn episode(r: std.json.Value) -> Option<Track> {
+    let id = str_at(r, "onTap/watchEndpoint/videoId")
+    let title = runs_at(r, "title")
+    if id.len() == 0 || title.len() == 0 { return .None }
+    let long: str = ""
+    each(r, "playbackProgress/musicPlaybackProgressRenderer/durationText/runs") { x => if spoken(str_at(x, "text")) > 0 { long = str_at(x, "text") } }
+    .Some(Track { id, title, artists: artist_links(r, "secondTitle"), secs: spoken(long), thumb: thumb(r, "thumbnail/musicThumbnailRenderer") })
+}
+
+/// "3 hr 36 min" in seconds, 0 for anything else.
+fn spoken(s: str) -> u32 {
+    let (all, n, unit): (u32, u32, bool) = (0, 0, false)
+    for w in s.trim().split(" ") {
+        if unit { all += n * (match w { "hr" | "hrs" => 3600, "min" => 60, "sec" => 1, _ => return 0 }); unit = false }
+        else { let x: u64 = std.num.parse_u64(w) ?? 1000000; if x > 100000 { return 0 }; n = x.to_u32(); unit = true }
+    }
+    if unit { 0 } else { all }
+}
+test "an episode's length is read as it's written, and a date isn't one" {
+    assert spoken("3 hr 36 min") == 12960
+    assert spoken("49 min") == 2940
+    assert spoken("Dec 28, 2025") == 0
+}
+
 priv fn rows(v: std.json.Value, path: str, mut p: Page, mut s: Shelf) {
     each(v, path) { i =>
         if at(i, "musicResponsiveListItemRenderer") is .Some(r) {
             if list_item(r) is .Some(t) { p.tracks.push(t) } else if list_card(r) is .Some(c) { s.cards.push(c) }
         } else if at(i, "musicTwoRowItemRenderer") is .Some(r) {
             if two_row(r) is .Some(c) { s.cards.push(c) }
+        } else if at(i, "musicMultiRowListItemRenderer") is .Some(r) {
+            if episode(r) is .Some(t) { p.tracks.push(t) }
         } else {
             let t = str_at(i, ITEM_TOKEN)
             if t.len() > 0 { p.more = t }
@@ -285,7 +315,7 @@ fn parse_list(v: std.json.Value, album: bool, id: str) -> Page {
     let two: str = "contents/twoColumnBrowseResultsRenderer"
     let head: str = "$two/tabs/0/tabRenderer/content/sectionListRenderer/contents/0"
     let h: str = if has(v, "$head/musicResponsiveHeaderRenderer") { "$head/musicResponsiveHeaderRenderer" } else { "$head/musicEditablePlaylistDetailHeaderRenderer/header/musicResponsiveHeaderRenderer" }
-    let p = Page { title: runs_at(v, "$h/title"), about: runs_at(v, "$h/description/musicDescriptionShelfRenderer/description"), thumb: thumb(v, "$h/thumbnail/musicThumbnailRenderer"), list: id.clone() }
+    let p = Page { title: runs_at(v, "$h/title"), about: runs_at(v, "$h/description/musicDescriptionShelfRenderer/description"), thumb: thumb(v, "$h/thumbnail/musicThumbnailRenderer"), list: if id.starts_with("MPSP") { id[4..id.len()].clone() } else { id.clone() } }
     p.owned = has(v, "$head/musicEditablePlaylistDetailHeaderRenderer")
     let owner = runs_at(v, "$h/straplineTextOne")
     if owner.len() == 0 { owner = str_at(v, "$h/facepile/avatarStackViewModel/text/content") }

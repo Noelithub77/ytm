@@ -10,11 +10,22 @@ Goal: the Rust app's interface and behaviour in Blood, with a faster interface a
 
 ## Not ported yet
 
-- Mini player, downloads, playlist transfer
-- Song or video switch, casting, Listen together, recognizing songs
-- Themes, the settings of what isn't here yet, lyrics romanization and translation, scrobbling, Discord
-- The mouse's back button, which the toolkit doesn't report
+| What | Rust code it stands on |
+| --- | --- |
+| Playlist transfer (Spotify and others) | `transfer/`, about 2,500 lines |
+| Casting (Chromecast, AirPlay) | `chromecast.rs`, `airplay/`, about 3,000 |
+| Listen together | `jam.rs`, `ui/jam.rs`, about 1,800 |
+| Recognizing songs | `recognize/`, about 1,050 |
+| Light mode, accent, font and size choices, the 29 other themes | `theme.rs`, `preset.rs`, `assets/themes/` |
+| Uploads, animation speed, NetEase lyrics, a folder for each downloaded list, 256 kbps audio | |
+
+The mouse's side buttons aren't reported by the toolkit. Last.fm needs an API key at build, which this machine's Rust build doesn't have either.
+
+## Different on purpose
+
+- "Download liked songs" starts off: with both apps installed each would save every new like.
+- Ctrl+Q is "close the window" to the toolkit, so with "Keep playing when closed" on it goes to the tray, whose menu quits.
 
 ## Not tested against the account
 
-Likes, dislikes, pins, subscriptions, saving, and making, changing, ordering and deleting playlists are written but were only run read-only.
+Likes, dislikes, pins, subscriptions, saving, comments, switching channels, and making, changing, ordering and deleting playlists are written but were only run read-only. ListenBrainz has not been run with a real token.

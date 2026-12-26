@@ -19,7 +19,7 @@ static double changed, moved, last, beat_at;
 static float beat;
 static int serial;
 // Each piece as last drawn: the cover's number, and where it was.
-static struct { int serial; float at[5]; } drawn[5] = { { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } } };
+static struct { int serial; float at[8]; } drawn[5] = { { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } } };
 
 static float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 static float smooth(float a, float b, float x) { float t = clampf((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
@@ -132,6 +132,20 @@ uint32_t sky_cover(const uint8_t *rgba) {
     return out;
 }
 
+// The colours of a video's frame, for the light around it.
+void sky_light(const uint8_t *rgbx, size_t stride, uint32_t w, uint32_t h) {
+    Px *px = malloc(sizeof(Px) * N * N), *tmp = malloc(sizeof(Px) * N * N);
+    float sum = 0;
+    for (uint32_t y = 0; y < N; y++) for (uint32_t x = 0; x < N; x++) {
+        const uint8_t *p = rgbx + (size_t)((y * 2 + 1) * h / (2 * N)) * stride + (size_t)((x * 2 + 1) * w / (2 * N)) * 4;
+        for (int c = 0; c < 3; c++) px[y * N + x][c] = p[c];
+        sum += luma(px[y * N + x]) / 255;
+    }
+    for (int i = 0; i < 3; i++) blur(px, tmp);
+    take(px, sum / (N * N));
+    free(px); free(tmp);
+}
+
 static float mod289(float x) { return x - floorf(x / 289) * 289; }
 static float permute(float x) { return mod289((x * 34 + 1) * x); }
 static float corner(float x, float y, float p) {
@@ -148,7 +162,8 @@ static float noise(float x, float y) {
         + corner(x0 - 1 + 2 * c, y0 - 1 + 2 * c, permute(permute(j + 1) + i + 1)));
 }
 
-static float shown_dim(float b, float dim) {
+static float shown_dim(float b, float dim, int keep) {
+    if (!keep) return dim;
     float shown = b * dim * (1 - 0.335f);
     return shown <= 0.2f ? dim : dim * (0.2f + 0.1f * (1 - expf(-(shown - 0.2f) / 0.1f))) / shown;
 }
@@ -164,21 +179,22 @@ static void sample(const Px *p, float u, float v, float *out) {
 }
 
 // Draws one piece of it `w` by `h`: the part of the window at `at` (x, y, width and height from 0
-// to 1), darkened by at[4] for a pane. Piece 4 is Now Playing's, brighter. 0 when it's as it was.
+// to 1), darkened by at[4] for a pane. at[5] is how bright and at[6] how fast the listener wants
+// it, at[7] whether bright covers are dimmed. Piece 4 is Now Playing's, brighter. 0 when it's as it was.
 int32_t ytmh_sky(uint8_t *out, size_t n, uint32_t w, uint32_t h, int32_t moving, uint32_t piece, const float *at, size_t at_n) {
-    if (n < (size_t)w * h * 4 || piece > 4 || at_n < 5) return 0;
+    if (n < (size_t)w * h * 4 || piece > 4 || at_n < 8) return 0;
     int full = piece == 4;
     double t = now(), dt = t - last;
     pthread_mutex_lock(&mu);
     float blend = smooth(0, 1, clampf((float)((t - changed) / 1.4), 0, 1));
-    if (moving && dt > 0 && dt < 0.25) moved += dt;
+    if (moving && dt > 0 && dt < 0.25) moved += dt * at[6];
     if (moving) last = t;
     if (!moving && drawn[piece].serial == serial && !memcmp(drawn[piece].at, at, sizeof drawn[piece].at)) { pthread_mutex_unlock(&mu); return 0; }
     drawn[piece].serial = blend >= 1 ? serial : -1;
     memcpy(drawn[piece].at, at, sizeof drawn[piece].at);
     // The pane's dark is laid over in linear light, as the GPU would.
     float pane = powf(1 - at[4], 1 / 2.2f);
-    float b = bright[0] + (bright[1] - bright[0]) * blend, dim = shown_dim(b, full ? 0.85f : 0.5f);
+    float b = bright[0] + (bright[1] - bright[0]) * blend, dim = shown_dim(b, fminf((full ? 0.85f : 0.5f) * at[5], 1), at[7] > 0);
     // The same for all the pieces of a frame, or they'd come apart at the edges.
     if (t - beat_at > 0.01) { float to = moving ? dsp_pulse() : 0; beat += (to - beat) * (to > beat ? 0.5f : 0.2f); beat_at = t; }
     float scale = (full ? 1.2f : 1.0f) + beat * (full ? 0.12f : 0.08f), strength = full ? 1.0f : 0.9f, sat = full ? 1.5f : 1.35f;

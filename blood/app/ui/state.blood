@@ -44,6 +44,8 @@ struct Prefs {
     shifts: Vec<Link> = []
     aside: str = "lyrics"
     points: Vec<Link> = []
+    /// When something last played here (Unix s).
+    listened: u64 = 0
 }
 
 /// How far the song playing got.
@@ -108,6 +110,8 @@ struct State {
     skips_of: str = ""
     /// Where long tracks were left, in seconds, and the one playing now.
     points: Vec<Link> = []
+    /// When something last played here (Unix s).
+    listened: u64 = 0
     left: Left = Left {}
     liked: Map<str, bool>
     dial_order: Vec<str> = []
@@ -136,6 +140,9 @@ struct State {
     hidden: bool = false
     /// The clipboard is to be read, and a link in it opened.
     paste: bool = false
+    /// The mini player is showing, and the window has yet to be made its size.
+    mini: bool = false
+    resize: bool = false
     film: Film = Film {}
     reel: Reel = Reel {}
     twin: Twin = Twin {}
@@ -345,6 +352,7 @@ enum Msg {
     /// Opens a link pasted or handed to the app.
     Follow { text: str }
     Paste
+    Mini
     Twin
     Channel { page: str }
     BrainzText { text: str }
@@ -400,7 +408,7 @@ fn State.new(p: Prefs) -> State {
         dial_order: p.dial_order.clone(), country: p.country.clone()
         set: settings_from(p.set)
         sorts: p.sorts.clone(), side_set: between(p.side_set, 200.0, 420.0), queue_set: between(p.queue_set, 280.0, 560.0)
-        word_pins: p.word_pins.clone(), shifts: p.shifts.clone(), aside: p.aside.clone(), points: p.points.clone(), files: Map.new<str, str>(), talk: Talk { away: Map.new<str, Vec<Remark>>() }
+        word_pins: p.word_pins.clone(), shifts: p.shifts.clone(), aside: p.aside.clone(), points: p.points.clone(), listened: p.listened, files: Map.new<str, str>(), talk: Talk { away: Map.new<str, Vec<Remark>>() }
     }
 }
 
@@ -411,9 +419,9 @@ fn State.prefs(s: State) -> Prefs {
         queue_open: s.queue_open, rail: s.rail
         dial_order: s.dial_order.clone(), country: s.country.clone()
         queue: s.queue.clone(), at: s.at, pos: s.position()
-        set: settings_kept(s.set), imported: 6
+        set: settings_kept(s.set), imported: 7
         sorts: s.sorts.clone(), side_set: s.side_set, queue_set: s.queue_set
-        word_pins: s.word_pins.clone(), shifts: s.shifts.clone(), aside: s.aside.clone(), points: s.points.clone()
+        word_pins: s.word_pins.clone(), shifts: s.shifts.clone(), aside: s.aside.clone(), points: s.points.clone(), listened: s.listened
     }
 }
 
@@ -457,6 +465,8 @@ fn State.open(mut s: State, key: str, force: bool) {
 fn State.place(s: State) -> str { if s.at_home { s.country.clone() } else { "US" } }
 
 fn State.go(mut s: State, key: str) {
+    // A podcast stands where a song has its artist.
+    if key.starts_with("artist:MPSP") { s.go("playlist:${key_id(key)}"); return }
     s.now = false
     s.menu = .None
     s.suggest = false

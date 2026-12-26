@@ -22,6 +22,8 @@ pub enum Ask {
     /// Plays a link's song, or opens the page an address stands for.
     Link { id: str, list: str, at: u32 }
     Resolve { url: str }
+    /// The queue last played on another device.
+    Elsewhere
     Channels
     Channel { page: str }
     /// Connects ListenBrainz, or disconnects it with no token, or tells who's connected.
@@ -76,6 +78,7 @@ pub enum News {
     Film { id: str, url: str, loop_: bool }
     Other { id: str, track: Track, late: i64 }
     GoTo { key: str }
+    Elsewhere { tracks: Vec<Track>, at: u64, when: u64 }
     Channels { all: Vec<Link>, on: str }
     Switched { page: str }
     Brainz { name: str, why: str }
@@ -118,6 +121,7 @@ enum Want {
     AppleSongs { track: Track }
     AppleAlbum { track: Track }
     Resolve
+    Elsewhere
     Channels
     BrainzCheck { token: str }
     BrainzSent { n: u64 }
@@ -180,6 +184,7 @@ struct Worker {
     read_only: bool = false
 }
 
+priv const QUEUE: str = "contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer"
 priv const MUSIC: str = "https://music.youtube.com"
 priv const TUBE_VERSION: str = "2.20251120.01.00"
 priv const TUBE: str = "https://www.youtube.com"
@@ -264,17 +269,20 @@ priv fn Worker.fetch(mut w: Worker, key: str) needs { Host, std.sys.Clock } {
         "charts" => w.call("browse", "\"browseId\":\"FEmusic_charts\",\"params\":\"sgYPRkVtdXNpY19leHBsb3Jl\",\"formData\":{\"selectedValues\":[${q(id)}]}", false, .ChartList { key: key.clone() })
         "library" => match id {
             "albums" => w.call("browse", "\"continuation\":\"4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D\"", true, move want)
+            "podcasts" => w.call("browse", "\"browseId\":\"FEmusic_library_non_music_audio_list\"", true, move want)
             "artists" => w.call("browse", "\"browseId\":\"FEmusic_library_corpus_artists\"", true, move want)
             _ => w.call("browse", "\"continuation\":\"4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D\"", true, move want)
         }
         "liked" => w.call("browse", "\"browseId\":\"VLLM\"", true, move want)
-        "playlist" => w.call("browse", "\"browseId\":${q("VL$id")}", true, move want)
+        "playlist" => w.call("browse", "\"browseId\":${q(if id.starts_with("MPSP") { id.clone() } else { "VL$id" })}", true, move want)
         "album" => w.call("browse", "\"browseId\":${q(id)}", true, move want)
         "artist" => w.call("browse", "\"browseId\":${q(id)}", true, move want)
         "related" => w.call("next", "\"videoId\":${q(id)}", true, .Panels { key: key.clone() })
         "explore" => w.call("browse", "\"browseId\":\"FEmusic_new_releases_albums\"", true, move want)
         "search" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
         "search-albums" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
+        "search-podcasts" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQJQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
+        "search-episodes" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQJIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
         "search-artists" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
         "search-playlists" => w.call("search", "\"query\":${q(id)},\"params\":\"EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D\"", true, move want)
         _ => {}
@@ -394,6 +402,7 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         .Clip { track } => w.clip(track, news)
         .Other { track } => w.call("next", "\"videoId\":${q(track.id)},\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Other { track })
         .Resolve { url } => w.call("navigation/resolve_url", "\"url\":${q(url)}", false, .Resolve)
+        .Elsewhere => { if w.session.signed_in() { w.call("next", "\"watchNextType\":\"WATCH_NEXT_TYPE_GET_QUEUE\",\"queueContextParams\":\"\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Elsewhere) } }
         .Channels => w.ask_channels()
         .Channel { page } => w.switch_channel(page, news)
         .BrainzConnect { token } => w.brainz_connect(token, news)
@@ -587,6 +596,16 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
         .Resolve => {
             let key = page_of(str_at(v, "endpoint/browseEndpoint/browseId"))
             if key.len() > 0 { tell(news, .GoTo { key }) } else { tell(news, .Failed { key: "", why: "That link didn't open" }) }
+        }
+        .Elsewhere => {
+            let (at_, n): (Option<u64>, u64) = (.None, 0)
+            each(v, "$QUEUE/content/playlistPanelRenderer/contents") { i =>
+                let r: str = if has(i, "playlistPanelVideoWrapperRenderer") { "playlistPanelVideoWrapperRenderer/primaryRenderer/playlistPanelVideoRenderer" } else { "playlistPanelVideoRenderer" }
+                if panel_item(i, r) is .None { return }
+                if at(i, "$r/selected") is .Some(b) { if b.as_bool() ?? false { at_ = .Some(n) } }
+                n += 1
+            }
+            if at_ is .Some(k) { tell(news, .Elsewhere { tracks: parse_queue(v).tracks, at: k, when: std.num.parse_u64(str_at(v, "$QUEUE/musicQueueConfig/musicQueueRestorationInfo/lastWatchTimestamp/seconds")) ?? 0 }) }
         }
         .Channels => { let all = channels(v); if all.len() > 0 { tell(news, .Channels { all, on: if w.session.page_id is .Some(x) { x.clone() } else { "" } }) } }
         .BrainzCheck { token } => w.brainz_checked(token, v, ok, news)

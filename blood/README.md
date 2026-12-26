@@ -13,15 +13,15 @@ The same app as the Rust one beside it, written in [Blood](https://github.com/an
 | `host/tests/run.sh` | Checks the equalizer, limiter and the rest of the sound against what they should measure |
 | `./shoot DIR STEP...` | Runs it offscreen, silent and read-only, with `DIR` as its data folder |
 
-`./shoot DIR wait:300 go:liked wait:2000 shot:/tmp/a.png` takes a picture. `time:500` scrolls that many frames and prints what each took, the GPU's time included (`YTM_W=2560 YTM_H=1440` for the size). `click:X,Y`, `drag:X,Y,TOX,TOY` with `up:X,Y`, `key:CODE,MODS` and `type:WORDS` act as the pointer and keyboard do. The other steps are in `app/ui/main.blood`. In a window, `YTM_TRACE=1` prints each frame of a scroll.
+`./shoot DIR wait:300 go:liked wait:2000 shot:/tmp/a.png` takes a picture. `time:500` scrolls that many frames and prints what each took, the GPU's time included (`YTM_W=2560 YTM_H=1440` for the size). `click:X,Y`, `drag:X,Y,TOX,TOY` with `up:X,Y`, `key:CODE,MODS` and `type:WORDS` act as the pointer and keyboard do. `set:KEY=VALUE` changes a setting and `open:ADDRESS` follows a link. The other steps are in `app/ui/main.blood`. Downloads go to `DIR/music`. In a window, `YTM_TRACE=1` prints each frame of a scroll.
 
 ## Layout
 
 | Folder | Holds |
 | --- | --- |
 | `app/ui/` | State, updates, pages, the window around them, scrolling (`glide.blood`) and the frame loop (`main.blood`) |
-| `app/` | YouTube's requests and answers (`worker`, `session`, `parse`), and the Rust app's settings (`import`) |
-| `host/` | The C side, `libytmhost.so`: libcurl, libmpv, libsecret, SQLite, D-Bus, the now-playing socket, pictures and the moving background. Rebuilt only when a file here changes |
+| `app/` | YouTube's requests and answers (`worker`, `session`, `parse`), lyrics and their sources (`lyrics`, `lyric_ask`), downloads (`files`), videos and moving covers (`film`), links, channels and ListenBrainz (`reach`), and the Rust app's settings (`import`) |
+| `host/` | The C side, `libytmhost.so`: libcurl, libmpv, libsecret, SQLite, D-Bus, the now-playing socket, Discord, notifications, the tray, downloads, video, pictures and the moving background. Rebuilt only when a file here changes |
 | `cc` | The compiler Blood calls: clang with the system libraries added |
 
 ## Sound
@@ -30,6 +30,14 @@ mpv decodes and plays; everything between (the song's level, equalizer, crossfee
 
 Settings are one table in `app/ui/settings.blood`, with the Rust app's own keys and values. A new row there is enough for the page, its search, saving and the import.
 
+## Video
+
+`host/video.c` is a second, silent mpv that decodes on the built-in GPU and hands over whole frames. It follows the sound's clock: small differences are run off by its speed, large ones jumped. `YTM_VIDEO_LOG=1` prints what mpv says.
+
+## The Better Lyrics pass
+
+Better Lyrics wants a browser check once a day. `host/check.c` has the installed Rust app do it (`ytm-rs --turnstile`), so that source needs it installed. `YTM_CHECK=0` turns it off.
+
 ## Keeping it smooth
 
 The screen is 165 Hz and wired to the Intel GPU, so a frame has 6 ms.
@@ -37,7 +45,7 @@ The screen is 165 Hz and wired to the Intel GPU, so a frame has 6 ms.
 - A layer the size of the window costs that GPU about 2 ms, seen or not. Draw nothing that something else covers, and nothing that is there but clear: use `hover_bg`, not a fill at zero opacity.
 - The panes' shading is part of the background's pictures (`sky_pieces`), so no pane is laid over it.
 - What moves far or often moves once a frame in `main.blood` (`glides`, `slides`). The toolkit's own springs move 120 times a second whatever the screen does.
-- Desktop apps stay on the Intel GPU here: an open RTX blocks its detach before sleep. `noel-nvidia-run ytm-blood` uses the RTX.
+- It stays on the built-in GPU: an open RTX blocks its detach before sleep. `ytmh_start` hides the NVIDIA drivers from the app itself, as the session leaves them visible with a monitor on the RTX. `noel-nvidia-run ytm-blood` uses the RTX.
 - Offscreen times leave out the screen's pace. Check a real window too, with `omabox frames` at `2560x1440@165,scale=1.25`.
 
 ## Toolkit rules worth knowing
