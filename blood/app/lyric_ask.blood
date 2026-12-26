@@ -1,0 +1,313 @@
+/// Asking for lyrics: Better Lyrics' stream (which carries several sources), Unison, LRCLib
+/// and YouTube Music, then their romanization and translation. The way the Rust app asks.
+namespace ytm
+
+/// What's come in for the song asked about last.
+struct Gather { track: Track = Track {}, left: u32 = 0, clean: bool = true, tried: Vec<str> = [], sources: Vec<Lyrics> = [] }
+
+/// Lines to say in Latin letters and to translate, each once.
+@derive(Eq, std.Json)
+pub struct Meanings { id: str = "", source: str = "", lang: str = "", to: str = "en", lines: Vec<str> = [], roman: Vec<str> = [], trans: Vec<str> = [] }
+
+priv const LYRICS_API: str = "https://lyrics.api.dacubeking.com/"
+priv const UNISON: str = "https://unison.betterlyrics.org/"
+priv const ASKER: str = "User-Agent: ytm-blood\n"
+const LYRICS_DAYS: i64 = 14
+const NO_LYRICS_DAYS: i64 = 3
+
+/// The seconds a Better Lyrics pass still works for.
+priv fn pass_left(pass: str) -> i64 needs { std.sys.Clock } {
+    let from = (pass.find(".") ?? pass.len()) + 1
+    if from >= pass.len() { return 0 }
+    let to = pass.find_from(".", from) ?? pass.len()
+    let body = std.enc.base64_decode_vec(pass[from..to], .UrlNoPad) catch { _ => return 0 }
+    let v = std.json.Value.parse(std.text.from_utf8_slice(body) ?? "") ?? .Null
+    let end = if at(v, "exp") is .Some(x) { x.as_i64() ?? 0 } else { 0 }
+    end - now_s().to_i64()
+}
+
+/// A title without what marks it as a video ("(Official Video)") or its guests, for sources
+/// that only match names.
+fn bare_title(title: str) -> str {
+    let out: str = title.split(" | ")[0].clone()
+    loop {
+        let open = max_find(out, "(", "[")
+        if open >= out.len() || !(out.ends_with(")") || out.ends_with("]")) { return out.trim().clone() }
+        let inner = std.text.lower(out[open + 1..out.len() - 1])
+        let extra = inner.starts_with("feat") || inner.starts_with("ft.")
+        if !extra {
+            extra = true
+            for w in inner.split(" ") { if !" official video music lyric lyrics lyrical audio visualizer visualiser hd 4k hq mv clip full song with ".contains(" $w ") { extra = false } }
+        }
+        if !extra || open == 0 { return out.trim().clone() }
+        out = out[0..open].trim().clone()
+    }
+}
+priv fn max_find(s: str, a: str, b: str) -> u64 {
+    let last = s.len()
+    for i in 0..s.len() { if s.byte(i) == a.byte(0) || s.byte(i) == b.byte(0) { last = i } }
+    last
+}
+
+test "a video's title is looked up by the song's own name" {
+    assert bare_title("Love Story (Official Music Video) [4K]") == "Love Story"
+    assert bare_title("Stay (feat. Justin Bieber)") == "Stay"
+    assert bare_title("Alive (Remix)") == "Alive (Remix)"
+}
+
+fn Worker.words(mut w: Worker, move track: Track, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let key = "words:${track.id}"
+    let saved = stored(key)
+    if saved.len() > 0 {
+        let all = std.json.decode<Vec<Lyrics>>(saved) ?? []
+        if Host.store_age(key) < 86400 * (if all.len() > 0 { LYRICS_DAYS } else { NO_LYRICS_DAYS }) { tell(news, .Lyrics { id: track.id.clone(), sources: all }); return }
+    }
+    w.gather = Gather { track: track.clone() }
+    let artist = if track.artists.len() > 0 { url_part(track.artist_line()) } else { "" }
+    let album = if track.album.name.len() > 0 { "&album=${url_part(track.album.name)}" } else { "" }
+    w.word("unison", track.id, "${UNISON}lyrics?v=${track.id}&song=${url_part(track.title)}&artist=$artist&duration=${track.secs}$album", "", "")
+    let pass = w.pass()
+    if pass.len() > 0 { w.stream_words(track, pass) } else { w.gather.clean = false }
+}
+
+/// One request of the song's. `kind` is the body's.
+priv fn Worker.word(mut w: Worker, what: str, id: str, url: str, body: str, kind: str) needs { Host, std.sys.Clock } {
+    w.gather.left += 1
+    w.gather.tried.push(what.clone())
+    let head = if kind.len() > 0 { "${ASKER}Content-Type: $kind\n" } else { ASKER.clone() }
+    w.send(Sent { want: .Words { what: what.clone(), id: id.clone() }, url: url.clone(), body: body.clone(), head, signed: false, tries: 0 })
+}
+
+priv fn Worker.stream_words(mut w: Worker, t: Track, pass: str) needs { Host, std.sys.Clock } {
+    let album = if t.album.name.len() > 0 { "&album=${url_part(t.album.name)}" } else { "" }
+    let secs = if t.secs > 0 { "&duration=${t.secs}" } else { "" }
+    let body = "videoId=${t.id}&song=${url_part(t.title)}&artist=${url_part(t.artist_line())}$secs$album&alwaysFetchMetadata=false&token=${url_part(pass)}"
+    w.word("stream", t.id, "${LYRICS_API}v2/lyrics", body, "application/x-www-form-urlencoded")
+}
+
+/// Better Lyrics' pass for a day: ours, or the Rust app's. Without one its own browser check
+/// starts, which mostly passes by itself, and this song goes without for now.
+priv fn Worker.pass(mut w: Worker) -> str needs { Host, std.sys.Clock } {
+    let ours = stored("lyrics pass")
+    if pass_left(ours) > 60 { return ours }
+    let theirs = rust_file("lyrics_jwt")
+    if pass_left(theirs) > 60 { return theirs }
+    if now_s() < w.check_again { return "" }
+    w.check_again = now_s() + 900
+    let id = w.next
+    w.next += 1
+    w.sent.insert(id, Sent { want: .Check, url: "", body: "", signed: false, tries: 9 })
+    Host.browser_check(id)
+    ""
+}
+
+fn Worker.check_done(mut w: Worker, said: str) needs { Host, std.sys.Clock } {
+    let i = said.find("token ") ?? said.len()
+    if i == said.len() { return }
+    let end = said.find_from("\n", i) ?? said.len()
+    w.send(Sent { want: .Pass, url: "${LYRICS_API}verify-turnstile", body: "{\"token\":${q(said[i + 6..end].trim())}}", head: "${ASKER}Content-Type: application/json\n", signed: false, tries: 1 })
+}
+
+fn Worker.pass_in(mut w: Worker, v: std.json.Value) needs { Host, std.sys.Clock } {
+    let pass = str_at(v, "jwt")
+    if pass_left(pass) < 60 { return }
+    let _ = Host.store_put("lyrics pass", pass)
+    let t = w.gather.track.clone()
+    if t.id.len() > 0 { w.gather.clean = true; w.stream_words(t, pass) }
+}
+
+fn Worker.words_in(mut w: Worker, what: str, id: str, ok: bool, status: u32, body: str, v: std.json.Value, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    if id != w.gather.track.id { return }
+    let t = w.gather.track.clone()
+    let secs = t.secs.to_f64()
+    w.gather.left = w.gather.left.saturating_sub(1)
+    // "Not found" is an answer too.
+    if !ok && status != 404 { w.gather.clean = false }
+    if what == "stream" && status == 403 { let _ = Host.store_put("lyrics pass", "") }
+    if ok {
+        let got: Vec<Lyrics> = match what {
+            "stream" => from_stream(body, secs)
+            "unison" => from_unison(v, secs)
+            "lrclib" => from_lrclib(v, secs)
+            "youtube" => { let text: str = ""; each(v, "contents/sectionListRenderer/contents") { x => text.push(runs_at(x, "musicDescriptionShelfRenderer/description")) }; if text.trim().len() > 0 { [plain_words("yt-lyrics", text)] } else { [] } }
+            _ => []
+        }
+        for l in got { if l.sung() { w.gather.sources.push(Lyrics { id: id.clone(), ..l.clone() }) } }
+        if what == "next" {
+            let page: str = ""
+            each(v, "contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs") { x => let to = str_at(x, "tabRenderer/endpoint/browseEndpoint/browseId"); if to.starts_with("MPLY") { page = to } }
+            if page.len() > 0 { w.gather.left += 1; w.call("browse", "\"browseId\":${q(page)}", false, .Words { what: "youtube", id: id.clone() }) }
+        }
+    }
+    if w.gather.left > 0 { return }
+    // The stream asks LRCLib by YouTube's own title, which misses "Song (Official Video)".
+    let lrclib = false
+    for l in w.gather.sources { if l.source.starts_with("lrclib") { lrclib = true } }
+    if !lrclib && !w.gather.tried.contains("lrclib") && t.artists.len() > 0 && t.secs > 0 {
+        w.word("lrclib", id, "https://lrclib.net/api/search?track_name=${url_part(bare_title(t.title))}&artist_name=${url_part(t.artists[0].name)}", "", "")
+        return
+    }
+    if w.gather.sources.len() == 0 && !w.gather.tried.contains("next") {
+        w.gather.left += 1
+        w.gather.tried.push("next")
+        w.call("next", "\"videoId\":${q(id)}", false, .Words { what: "next", id: id.clone() })
+        return
+    }
+    if w.gather.clean && t.secs > 0 { let _ = Host.store_put("words:$id", std.json.encode(w.gather.sources)) }
+    tell(news, .Lyrics { id: id.clone(), sources: w.gather.sources.clone() })
+}
+
+priv fn plain_words(source: str, text: str) -> Lyrics { Lyrics { source: source.clone(), lines: [Line { time: -1.0, text: l.text.clone() } for l in plain_lines(text.trim().clone())] } }
+
+/// A server-sent stream, one provider's lyrics in each event.
+priv fn from_stream(body: str, secs: f64) -> Vec<Lyrics> {
+    let out: Vec<Lyrics> = []
+    let long = secs
+    for block in body.replace("\r\n", "\n").split("\n\n") {
+        let data: str = ""
+        let event: str = ""
+        for l in block.split("\n") {
+            if l.starts_with("data:") { data.push(l[5..l.len()].trim()) }
+            if l.starts_with("event:") { event = l[6..l.len()].trim().clone() }
+        }
+        let v = std.json.Value.parse(data) ?? .Null
+        if event == "metadata" { let d = number_at(v, "duration"); if d > 0.0 { long = d }; continue }
+        let text = str_at(v, "results/lyrics")
+        let inner = std.json.Value.parse(text) ?? .Null
+        match str_at(v, "provider") {
+            "lrclib" => {
+                let (synced, plain) = (str_at(v, "results/synced"), str_at(v, "results/plain"))
+                if synced.len() > 0 { out.push(read_lrc(synced, long, "lrclib-synced")) }
+                if plain.len() > 0 { out.push(plain_words("lrclib-plain", plain)) }
+            }
+            "kugou" => { let s = str_at(inner, "lyrics"); if s.len() > 0 { out.push(read_lrc(s, long, "legato-synced")) } }
+            "qq" => { let s = str_at(inner, "lyrics"); if s.len() > 0 { out.push(read_qrc(s, long, "portato-richsynced")) } }
+            "golyrics" => { let s = str_at(inner, "ttml"); let l = read_ttml(if s.len() > 0 { s } else { text }, long); l.source = if l.words { "bLyrics-richsynced" } else { "bLyrics-synced" }; out.push(l) }
+            "binimum" => { let l = read_ttml(text, long); l.source = if l.words && str_at(v, "results/timingType") != "line" { "binimum-richsynced" } else { "binimum-synced" }; out.push(l) }
+            _ => {}
+        }
+    }
+    out
+}
+priv fn number_at(v: std.json.Value, path: str) -> f64 { if at(v, path) is .Some(x) { x.as_f64() ?? (std.num.parse_f64(x.as_str() ?? "") ?? 0.0) } else { 0.0 } }
+
+priv fn from_unison(v: std.json.Value, secs: f64) -> Vec<Lyrics> {
+    let text = str_at(v, "data/lyrics")
+    if text.len() == 0 { return [] }
+    let l = match str_at(v, "data/format") {
+        "ttml" => { let l = read_ttml(text, secs); l.source = if l.words { "unison-richsynced" } else { "unison-synced" }; l }
+        "lrc" => read_lrc(text, secs, if str_at(v, "data/syncType") == "richsync" { "unison-wordsynced" } else { "unison-synced" })
+        _ => plain_words("unison-plain", text)
+    }
+    if l.lang.len() == 0 { l.lang = str_at(v, "data/language") }
+    [l]
+}
+
+/// The result whose length fits best, timed before plain. Names alone could be a cover's.
+priv fn from_lrclib(v: std.json.Value, secs: f64) -> Vec<Lyrics> {
+    let best: f64 = 1000.0
+    let (synced, plain): (str, str) = ("", "")
+    if v.is_array() {
+        for i in 0..v.len() {
+            let .Some(r) = v.at_view(i) else { continue }
+            let off = std.f64.abs(number_at(r, "duration") - secs)
+            if off > 3.0 { continue }
+            let timed = str_at(r, "syncedLyrics")
+            let score = off + (if timed.len() > 0 { 0.0 } else { 100.0 })
+            if score < best { best = score; synced = timed; plain = str_at(r, "plainLyrics") }
+        }
+    }
+    let out: Vec<Lyrics> = []
+    if synced.len() > 0 { out.push(read_lrc(synced, secs, "lrclib-synced")) }
+    if plain.len() > 0 { out.push(plain_words("lrclib-plain", plain)) }
+    out
+}
+
+// ---- What the lines mean, and how they're said
+
+/// Whether a line has letters that aren't Latin ones.
+fn foreign(s: str) -> bool {
+    for i in 0..s.len() { let c = s.byte(i); if (c >= 0xCD && c <= 0xDF) || c == 0xE0 || (c == 0xE1 && i + 1 < s.len() && s.byte(i + 1) < 0xB8) || (c >= 0xE3 && c <= 0xED) { return true } }
+    false
+}
+/// The language most scripts give away.
+priv fn script_of(lines: Vec<str>) -> str {
+    for l in lines {
+        for i in 0..l.len() {
+            let c = l.byte(i)
+            if c < 0xCD || i + 1 >= l.len() { continue }
+            let d = l.byte(i + 1)
+            if c == 0xE3 { return "ja" }
+            if c >= 0xEA && c <= 0xED { return "ko" }
+            if c >= 0xE4 && c <= 0xE9 { for m in lines { if m.contains("の") || m.contains("は") || m.contains("い") || m.contains("て") { return "ja" } }; return "zh" }
+            if c >= 0xD0 && c <= 0xD4 { return "ru" }
+            if c >= 0xD8 && c <= 0xDB { return "ar" }
+            if c >= 0xCD && c <= 0xCF { return "el" }
+            if c == 0xD6 || c == 0xD7 { return "he" }
+            if c == 0xE0 { return indic((d.to_u32() & 0x3F) << 6) }
+            if c == 0xE1 { return "ka" }
+        }
+    }
+    "auto"
+}
+priv fn indic(u: u32) -> str {
+    for (from, lang) in [(0x0900u32, "hi"), (0x0980u32, "bn"), (0x0A00u32, "pa"), (0x0A80u32, "gu"), (0x0B80u32, "ta"), (0x0C00u32, "te"), (0x0C80u32, "kn"), (0x0D00u32, "ml"), (0x0D80u32, "si"), (0x0E00u32, "th"), (0x0E80u32, "lo")] { if u >= from && u < from + 0x80 { return lang.clone() } }
+    "auto"
+}
+
+fn Worker.mean(mut w: Worker, move m: Meanings, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let saved = stored("mean:${m.id}:${m.source}:${m.to}")
+    if saved.len() > 0 { let had = std.json.decode<Meanings>(saved) ?? Meanings {}; if had.lines == m.lines { tell(news, .Meanings { all: had }); return } }
+    m.roman = ["" for _ in m.lines]
+    m.trans = ["" for _ in m.lines]
+    let from = if m.lang.len() > 0 { ",\"from\":${q(m.lang)}" } else { "" }
+    let body = "{\"lines\":[${joined([q(l) for l in m.lines])}],\"to\":${q(m.to)}$from}"
+    w.send(Sent { want: .Mean { all: m, step: "unison" }, url: "${UNISON}translate", body, head: "${ASKER}Content-Type: application/json\n", signed: false, tries: 1 })
+}
+
+fn Worker.meant(mut w: Worker, move m: Meanings, step: str, ok: bool, v: std.json.Value, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let n = m.lines.len()
+    if step == "unison" && ok && count_at(v, "lines") == n {
+        for i in 0..n {
+            m.trans[i] = str_at(v, "lines/$i/translation").trim().clone()
+            if foreign(m.lines[i]) { m.roman[i] = str_at(v, "lines/$i/romanization").trim().clone() }
+        }
+    }
+    if step == "say" && ok {
+        let whole: str = ""
+        each(v, "0") { p => let s = str_at(p, "3"); whole.push(if s.len() > 0 { s } else { str_at(p, "2") }) }
+        let said = [x.trim().clone() for x in whole.split("0000")]
+        let k: u64 = 0
+        for i in 0..n { if m.roman[i].len() == 0 && foreign(m.lines[i]) { if k < said.len() { m.roman[i] = said[k].clone() }; k += 1 } }
+    }
+    if step == "mean" && ok {
+        let whole: str = ""
+        each(v, "0") { p => whole.push(str_at(p, "0")) }
+        let said = [x.trim().clone() for x in whole.split("\n") if x.trim().len() > 0]
+        let missing = [i for i in 0..n if m.trans[i].len() == 0]
+        if said.len() == missing.len() { for k in 0..said.len() { m.trans[missing[k]] = said[k].clone() } }
+    }
+    let same = m.lang.len() > 1 && m.lang.starts_with(m.to)
+    let unsaid = [m.lines[i].clone() for i in 0..n if m.roman[i].len() == 0 && foreign(m.lines[i])]
+    let unmeant = [m.lines[i].clone() for i in 0..n if m.trans[i].len() == 0]
+    let base = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t"
+    if step == "unison" && unsaid.len() > 0 {
+        let from = script_of(unsaid)
+        w.send(Sent { want: .Mean { all: m, step: "say" }, url: "$base&dt=rm&sl=$from&tl=$from-Latn", body: "q=${url_part(joined_by(unsaid, " 0000 "))}", head: "${ASKER}Content-Type: application/x-www-form-urlencoded\n", signed: false, tries: 1 })
+        return
+    }
+    // Unison answers for every line; when it couldn't, ask elsewhere.
+    if step != "mean" && unmeant.len() == n && !same {
+        let to = url_part(m.to)
+        w.send(Sent { want: .Mean { all: m, step: "mean" }, url: "$base&sl=auto&tl=$to", body: "q=${url_part(joined_by(unmeant, "\n"))}", head: "${ASKER}Content-Type: application/x-www-form-urlencoded\n", signed: false, tries: 1 })
+        return
+    }
+    for i in 0..n {
+        // A line that means itself needs no second one.
+        if std.text.lower(m.trans[i]) == std.text.lower(m.lines[i]) { m.trans[i] = "" }
+        if std.text.lower(m.roman[i]) == std.text.lower(m.lines[i]) { m.roman[i] = "" }
+    }
+    if ok { let _ = Host.store_put("mean:${m.id}:${m.source}:${m.to}", std.json.encode(m)) }
+    tell(news, .Meanings { all: m })
+}
+priv fn joined_by(all: Vec<str>, by: str) -> str { let out: str = ""; for i in 0..all.len() { if i > 0 { out.push(by) }; out.push(all[i]) }; out }

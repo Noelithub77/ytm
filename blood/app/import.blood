@@ -2,7 +2,7 @@
 /// once from its data folder, which is never written.
 namespace ytm
 
-priv fn rust_file(name: str) -> str needs { Host } {
+fn rust_file(name: str) -> str needs { Host } {
     let b = Vec.filled<u8>(2 * 1024 * 1024, 0)
     let n = Host.rust_file(name, mut b)
     text_of(b, n)
@@ -80,13 +80,27 @@ fn import_prefs() -> Prefs needs { Host } {
     p
 }
 
+/// The members of a JSON object of texts and numbers.
+priv fn members(text: str) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let v = std.json.Value.parse(text) ?? .Null
+    if v is .Object { keys, values } { for i in 0..keys.len() { out.push(Link { name: keys[i].clone(), id: values[i].as_str() ?? "${values[i].as_f64() ?? 0.0}" }) } }
+    out
+}
+
 /// The Rust app's own values for the settings both have.
-fn import_settings(mut p: Prefs) needs { Host } {
+fn import_settings(mut p: Prefs, had: u32) needs { Host } {
     let file = rust_file("app.ron")
     if file.len() == 0 { return }
+    if p.word_pins.len() == 0 { p.word_pins = members(ron_text(file, "lyric_pins")) }
+    if p.shifts.len() == 0 { p.shifts = members(ron_text(file, "lyric_song_offsets")) }
     for x in all_settings() {
+        // Changed here since the last time something was taken over: that stays.
+        if had > 0 && [1u32 for l in p.set if l.name == x.key].len() > 0 { continue }
         let to = ron_text(file, x.key)
         if to.len() == 0 { continue }
+        // What older versions of it saved.
+        if x.key == "normalize" { to = match to { "1" => "normal", "0" => "off", _ => to } }
         p.set = [l.clone() for l in p.set if l.name != x.key]
         p.set.push(Link { name: x.key.clone(), id: to })
     }

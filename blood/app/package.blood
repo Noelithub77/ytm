@@ -10,5 +10,6 @@ Package {
         Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "ea9749b543ceef431a35fab5a88e0803a725fab2", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "ea9749b543ceef431a35fab5a88e0803a725fab2", path: "pkg/ui/app" }, allow_ffi: true }
         Dep { name: "motion", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "ea9749b543ceef431a35fab5a88e0803a725fab2", path: "pkg/motion" } }
+        Dep { name: "xml", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "ea9749b543ceef431a35fab5a88e0803a725fab2", path: "pkg/xml" } }
     ]
 }

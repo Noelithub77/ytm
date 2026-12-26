@@ -189,6 +189,18 @@ void net_get_image(uint64_t id, char *url, uint32_t px, uint64_t cache_key) {
     submit(j);
 }
 
+void net_answer(uint64_t id, uint32_t status, uint8_t *data, size_t n) {
+    Job *j = calloc(1, sizeof *j);
+    j->id = id;
+    j->status = status;
+    j->data = data;
+    j->n = n;
+    pthread_mutex_lock(&mu);
+    push(&done, j);
+    pthread_cond_signal(&ready);
+    pthread_mutex_unlock(&mu);
+}
+
 void ytmh_ask(void) {
     pthread_mutex_lock(&mu);
     asked = 1;

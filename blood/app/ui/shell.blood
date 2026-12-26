@@ -456,6 +456,8 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
                 }
                 v.row("tools", ui.Box { w: pt(s.w), h: pt(72.0), justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { v =>
                     button(mut v, "down", I_DOWN, 40.0, 22.0, ink(TEXT), .Now { open: false })
+                    v.spacer("mid", .Fill, pt(1.0))
+                    if words && s.sources.len() > 0 { pill(mut v, "words", if s.lyrics.source.len() > 0 { source_name(s.lyrics.source) } else { "Lyrics" }, false, .MenuAt { menu: Menu { x: s.w - 340.0, y: 58.0, kind: "words" } }); v.spacer("g", pt(10.0), pt(1.0)) }
                     if s.song() is .Some(t) { button(mut v, "more", I_MORE, 36.0, 18.0, ink(TEXT), .MenuAt { menu: track_menu(t, s.w - 300.0, 58.0) }) }
                 }
             }
@@ -476,50 +478,6 @@ priv fn visualizer(mut v: ui.View<Msg>, s: State, h: f32) {
     }
 }
 
-/// The line being sung.
-fn State.sung(s: State) -> u64 {
-    let now = s.position() + 0.15
-    let at: u64 = 0
-    for i in 0..s.lyrics.lines.len() { if s.lyrics.lines[i].time <= now { at = i } }
-    at
-}
-
-const LYRIC_PT: f32 = 27.0
-
-/// Each line's height at a width, wrapped lines taller.
-priv fn lyric_heights(mut v: ui.View<Msg>, s: State, w: f32) -> Vec<f32> {
-    [((v.measure_text(l.text, font(face_for(l.text, SEMI), LYRIC_PT)) * 1.04 / w).to_u64() + 1).to_f32() * LYRIC_PT * 1.3 + 18.0 for l in s.lyrics.lines]
-}
-
-priv fn lyrics_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
-    if s.lyrics.lines.len() == 0 {
-        v.col("none", ui.Box { w: pt(w), h: pt(h), justify: .Center }) { v => line(mut v, "t", if s.lyrics_state == "loading" { "" } else { "No lyrics for this song." }, MEDIUM, 16.0, ink(DIM), w) }
-        return
-    }
-    let hs = lyric_heights(mut v, s, w)
-    let at = if s.lyrics.synced { s.sung() } else { 0 }
-    let above: f32 = 0.0
-    let whole: f32 = 0.0
-    for i in 0..hs.len() { if i < at { above += hs[i] }; whole += hs[i] }
-    let auto = above + (if s.lyrics.synced { hs[at] * 0.5 - h * 0.42 } else { -80.0 })
-    let y = round_to(between(v.spring("ly:${s.lyrics.id}", auto, motion.DRIFT) + s.lyrics_y - s.lyrics_glide.left, -h * 0.42, whole - h * 0.4) + 10000.0, s.scale) - 10000.0
-    let first: u64 = 0
-    let top = -y
-    while first + 1 < hs.len() && top + hs[first] < -80.0 { top += hs[first]; first += 1 }
-    let end = first
-    let below = top
-    while end < hs.len() && below < h + 80.0 { below += hs[end]; end += 1 }
-    v.list("lyrics:${s.lyrics.id}", ui.Box { w: pt(w), h: pt(h) }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: hs.len() }) { v =>
-        for i in first..end {
-            let lit = v.spring("lit$i", if !s.lyrics.synced { 0.9 } else if i == at { 1.0 } else if i < at { 0.3 } else { 0.42 }, motion.REFLOW)
-            let st = v.style(ui.Style { font: font(face_for(s.lyrics.lines[i].text, SEMI), LYRIC_PT), color: .Some(glass(lit)), hover_color: .Some(glass(max2(lit, 0.75))) })
-            let l = s.lyrics.lines[i]
-            v.text_box("l$i", if l.text.len() == 0 { "♪" } else { l.text }, pt(w), pt(hs[i]), st)
-            if s.lyrics.synced { v.on_click(.SeekTo { to: l.time }) }
-        }
-    }
-}
-
 /// A right-click menu's rows; an empty name is a rule between groups.
 priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
     let items: Vec<(str, str, Msg)> = []
@@ -529,6 +487,7 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         for i in 0..SORTS.len() { items.push((if SORTS[i].0 == now { I_CHECK } else { " " }, sort_name(s.page, SORTS[i].0), .Sort { by: SORTS[i].0.clone() })) }
         return items
     }
+    if m.kind == "words" { return words_items(s) }
     if m.kind == "set" { return setting_choices(s, m.place) }
     if m.kind == "sleep" {
         for n in [15u64, 30u64, 45u64, 60u64] { items.push((" ", "$n minutes", .Sleep { minutes: n })) }

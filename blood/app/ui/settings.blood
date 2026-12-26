@@ -9,11 +9,13 @@ enum Control {
     Bands
     /// What the choice menu lists comes from mpv.
     Outputs
+    /// The lyrics sources, in the listener's order.
+    Sources
 }
 
 struct Setting { tab: str, group: str = "", key: str, name: str, about: str = "", kind: Control = .Toggle, first: str = "0", needs: str = "" }
 
-const SET_TABS: [str; 5] = ["Playback", "Sound", "Equalizer", "Effects", "Look"]
+const SET_TABS: [str; 6] = ["Playback", "Sound", "Equalizer", "Effects", "Lyrics", "Look"]
 
 fn all_settings() -> Vec<Setting> {
     [
@@ -41,11 +43,25 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Effects", key: "transpose", name: "Transpose", about: "In semitones, at the same speed", kind: .Slide { lo: -12.0, hi: 12.0, step: 1.0 }, needs: "tempo" }
         Setting { tab: "Effects", key: "reverb", name: "Reverb", kind: .Slide { lo: 0.0, hi: 100.0, step: 5.0 }, needs: "tempo" }
         Setting { tab: "Effects", key: "reverb_room", name: "Room size", kind: .Choice { options: [("room", "Room"), ("hall", "Hall"), ("big_hall", "Big hall")] }, first: "room", needs: "tempo" }
+        Setting { tab: "Lyrics", key: "show_trans", name: "Translation", about: "Under each line, in your language" }
+        Setting { tab: "Lyrics", key: "lyric_lang", name: "Translate to", kind: .Choice { options: LANGUAGES.to_vec() }, first: "en", needs: "show_trans" }
+        Setting { tab: "Lyrics", key: "show_roman", name: "In Latin letters", about: "How lines in other scripts are said" }
+        Setting { tab: "Lyrics", key: "lyric_scale", name: "Text size", kind: .Slide { lo: 0.6, hi: 1.8, step: 0.1 }, first: "1" }
+        Setting { tab: "Lyrics", key: "lyric_deco_scale", name: "Translation size", kind: .Slide { lo: 0.6, hi: 2.0, step: 0.1 }, first: "1" }
+        Setting { tab: "Lyrics", key: "lyric_weight", name: "Text weight", kind: .Choice { options: [("regular", "Regular"), ("medium", "Medium"), ("semi_bold", "Semibold"), ("extra_bold", "Extra bold")] }, first: "semi_bold" }
+        Setting { tab: "Lyrics", key: "lyric_offset", name: "Timing", about: "For headphones that play late. One song's own is in its lyrics menu", kind: .Slide { lo: -2.0, hi: 2.0, step: 0.1 } }
+        Setting { tab: "Lyrics", key: "lyric_providers", name: "Sources", about: "The first that has the song is shown", kind: .Sources, first: "" }
         Setting { tab: "Look", key: "anim_bg", name: "Animated background", about: "The cover's colors drift while music plays", first: "1" }
         Setting { tab: "Look", key: "reactive_bg", name: "Pulse with the music", about: "The background swells with the beat", first: "1", needs: "anim_bg" }
         Setting { tab: "Look", key: "visualizer", name: "Visualizer", about: "Bars along the bottom of Now playing" }
     ]
 }
+
+const LANGUAGES: [(str, str); 24] = [
+    ("en", "English"), ("ar", "Arabic"), ("bn", "Bengali"), ("zh-CN", "Chinese, simplified"), ("zh-TW", "Chinese, traditional"), ("nl", "Dutch"), ("fr", "French"), ("de", "German")
+    ("hi", "Hindi"), ("id", "Indonesian"), ("it", "Italian"), ("ja", "Japanese"), ("ko", "Korean"), ("ml", "Malayalam"), ("mr", "Marathi"), ("pl", "Polish")
+    ("pt", "Portuguese"), ("ru", "Russian"), ("es", "Spanish"), ("ta", "Tamil"), ("te", "Telugu"), ("tr", "Turkish"), ("uk", "Ukrainian"), ("vi", "Vietnamese")
+]
 
 /// Not kept from run to run, as in the Rust app: music at half speed would be a surprise.
 priv fn passing(key: str) -> bool { key == "speed" || key == "transpose" || key == "reverb" }
@@ -90,6 +106,8 @@ fn State.set_to(mut s: State, key: str, to: str) {
     s.set.insert(key.clone(), to.clone())
     s.tuned = true
     s.save = true
+    if key == "lyric_providers" { s.pick_lyrics() }
+    if key == "show_trans" || key == "show_roman" || key == "lyric_lang" { s.ask_meanings() }
     if key == "smart_shuffle" { if to == "1" { if s.shuffle { s.asks.push(.Radio { id: s.playing_id(), smart: true }) } } else { s.unstir() } }
 }
 
@@ -120,7 +138,7 @@ fn settings_shown(s: State) -> Vec<Setting> {
     out
 }
 
-fn setting_h(x: Setting) -> f32 { if x.kind is .Bands { 270.0 } else { 62.0 } }
+fn setting_h(x: Setting) -> f32 { match x.kind { .Bands => 270.0, .Sources => 70.0 + SOURCES.len().to_f32() * 40.0, _ => 62.0 } }
 
 /// A setting's value as it's read.
 fn value_text(key: str, x: f64) -> str {
@@ -132,6 +150,8 @@ fn value_text(key: str, x: f64) -> str {
         "reverb" => if n == 0 { "Off" } else { "$plain%" }
         "balance" => if n == 0 { "Center" } else if x < 0.0 { "$plain% left" } else { "$plain% right" }
         "crossfade_secs" => "$plain s"
+        "lyric_offset" => shift_text(x)
+        "lyric_scale" | "lyric_deco_scale" => "${(x * 100.0 + 0.5).to_u64()}%"
         "band" => if n == 0 { "0 dB" } else if x > 0.0 { "+$plain dB" } else { "−$plain dB" }
         _ => plain
     }
@@ -154,6 +174,7 @@ priv fn snapped(lo: f64, hi: f64, step: f64, x: f32) -> str {
 /// `over`: in a sheet or a menu, over the page.
 fn setting(mut v: ui.View<Msg>, s: State, x: Setting, w: f32, over: bool) {
     if x.kind is .Bands { bands_view(mut v, s, w); return }
+    if x.kind is .Sources { sources_view(mut v, s, x, w); return }
     let works = x.needs.len() == 0 || s.on(x.needs)
     let row = v.style(ui.Style { overlay: over, radius: 10.0, hover_bg: .Some(glass(0.05)), opacity: if works { 1.0 } else { 0.4 } })
     let side: f32 = match x.kind { .Toggle => 60.0, .Slide { .. } => between(w * 0.5, 170.0, 300.0), _ => 180.0 }
@@ -221,6 +242,38 @@ fn slider(mut v: ui.View<Msg>, s: State, x: Setting, w: f32, lo: f64, hi: f64, s
         v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.SetTo { key: x.key.clone(), to: x.first.clone() }), _ => .Pass } }
     }
 }
+
+/// The sources that are on, in order, to move and switch.
+priv fn sources_view(mut v: ui.View<Msg>, s: State, x: Setting, w: f32) {
+    let all = source_order(s.setting(x.key))
+    let row = v.style(ui.Style { radius: 9.0, hover_bg: .Some(glass(0.05)) })
+    v.col("src", ui.Box { w: pt(w), h: pt(setting_h(x) - 6.0), pad: ui.Insets { left: 12.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { v =>
+        line(mut v, "t", x.name, SEMI, 14.5, ink(TEXT), w - 24.0)
+        line(mut v, "a", x.about, REGULAR, 13.0, ink(DIM), w - 24.0)
+        v.spacer("g", pt(1.0), pt(8.0))
+        for i in 0..all.len() {
+            let (key, on) = all[i].clone()
+            v.row(key, ui.Box { w: pt(w - 12.0), h: pt(40.0), align: .Center, style: row }) { v =>
+                v.row("n", ui.Box { w: pt(w - 12.0 - 136.0), h: pt(40.0), align: .Center }) { v =>
+                    line(mut v, "n", source_name(key), MEDIUM, 14.0, ink(if on { TEXT } else { FAINT }), 150.0)
+                    line(mut v, "k", source_timing(key), REGULAR, 13.0, ink(if on { DIM } else { FAINT }), 160.0)
+                }
+                if i > 0 { button(mut v, "up", I_UP, 34.0, 15.0, ink(DIM), .SetTo { key: x.key.clone(), to: order_text(moved(all, i, i - 1)) }) } else { v.spacer("nu", pt(34.0), pt(1.0)) }
+                if i + 1 < all.len() { button(mut v, "down", I_DOWN, 34.0, 15.0, ink(DIM), .SetTo { key: x.key.clone(), to: order_text(moved(all, i, i + 1)) }) } else { v.spacer("nd", pt(34.0), pt(1.0)) }
+                v.spacer("g", pt(12.0), pt(1.0))
+                v.row("sw", ui.Box { w: pt(48.0), h: pt(40.0), align: .Center }) { v => switch(mut v, s, on, false) }
+                v.on_click(.SetTo { key: x.key.clone(), to: order_text([(all[k].0.clone(), if k == i { !on } else { all[k].1 }) for k in 0..all.len()]) })
+            }
+        }
+    }
+}
+priv fn moved(all: Vec<(str, bool)>, from: u64, to: u64) -> Vec<(str, bool)> {
+    let out = all.clone()
+    out[from] = all[to].clone()
+    out[to] = all[from].clone()
+    out
+}
+fn order_text(all: Vec<(str, bool)>) -> str { let out: str = ""; for (key, on) in all { if out.len() > 0 { out.push(",") }; if !on { out.push("d_") }; out.push(key) }; out }
 
 priv const HZ: [str; 10] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
 

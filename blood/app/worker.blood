@@ -13,6 +13,8 @@ pub enum Ask {
     Dislike { id: str }
     Dial { song: bool, id: str, pin: bool }
     Lyrics { track: Track }
+    /// Romanization and translation of some lines.
+    Mean { all: Meanings }
     /// Put the song in the account's history.
     Played { id: str }
     /// What typing leads to: past searches with nothing typed.
@@ -33,18 +35,13 @@ pub enum Ask {
     Account
 }
 
-@derive(Eq, std.Json)
-pub struct Line { time: f64 = 0.0, text: str = "" }
-
-@derive(Eq, std.Json)
-pub struct Lyrics { id: str = "", synced: bool = false, source: str = "", lines: Vec<Line> = [] }
-
 pub enum News {
     Page { key: str, page: Page, live: bool }
     More { key: str, page: Page }
     Queue { id: str, tracks: Vec<Track>, smart: bool }
     Stream { generation: u64, stream: Stream }
-    Lyrics { lyrics: Lyrics }
+    Lyrics { id: str, sources: Vec<Lyrics> }
+    Meanings { all: Meanings }
     /// The song joined the account's history: the page of it is out of date.
     Played
     Failed { key: str, why: str }
@@ -66,7 +63,11 @@ enum Want {
     More { key: str }
     Radio { id: str, smart: bool }
     Stream { id: str, generation: u64 }
-    Lyrics { track: Track }
+    Words { what: str, id: str }
+    /// Better Lyrics' browser check, then the pass it buys.
+    Check
+    Pass
+    Mean { all: Meanings, step: str }
     ChartList { key: str }
     Chart { key: str, list: str }
     /// youtube.com's page of the same chart, which has the views YouTube Music leaves out.
@@ -87,7 +88,8 @@ enum Want {
     Account
 }
 
-struct Sent { want: Want, url: str, body: str, signed: bool, tries: u32 }
+/// `head`: its own header lines, in place of YouTube Music's.
+struct Sent { want: Want, url: str, body: str, signed: bool, tries: u32, head: str = "" }
 
 struct Worker {
     session: Session
@@ -102,6 +104,9 @@ struct Worker {
     offset: i32 = 0
     rotated_at: u64 = 0
     site_at: u64 = 0
+    /// The song whose lyrics are coming in, and when a failed browser check may run again.
+    gather: Gather = Gather {}
+    check_again: u64 = 0
     /// Test runs never write to the account.
     read_only: bool = false
 }
@@ -137,13 +142,13 @@ priv fn Worker.context(w: Worker, signed: bool) -> str {
     "\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":${q(w.version)},\"platform\":\"DESKTOP\",\"originalUrl\":\"$MUSIC\",\"visitorData\":${q(visitor)},\"hl\":${q(w.hl)},\"gl\":${q(w.gl)},\"timeZone\":${q(w.zone)},\"utcOffsetMinutes\":${w.offset}},\"request\":{\"useSsl\":true},\"user\":{\"lockedSafetyMode\":false}}"
 }
 
-priv fn Worker.send(mut w: Worker, move s: Sent) needs { Host, std.sys.Clock } {
+fn Worker.send(mut w: Worker, move s: Sent) needs { Host, std.sys.Clock } {
     let head: str = "User-Agent: $CHROME\nOrigin: $MUSIC\nX-Origin: $MUSIC\nReferer: $MUSIC\nX-YouTube-Client-Name: 67\nX-YouTube-Client-Version: ${w.version}\n"
     if s.body.len() > 0 { head.push("Content-Type: application/json\n") }
     if s.want is .Stream { .. } {
         head = "User-Agent: $SAFARI\nX-YouTube-Client-Name: 101\nX-YouTube-Client-Version: 1.02\nX-Goog-Visitor-Id: ${w.visitor}\nOrigin: $TUBE\nContent-Type: application/json\n"
-    } else if s.want is .Lyrics { .. } {
-        head = "User-Agent: ytm-rs\n"
+    } else if s.head.len() > 0 {
+        head = s.head.clone()
     } else if s.want is .Views { .. } {
         head = "User-Agent: $CHROME\nOrigin: $TUBE\nX-YouTube-Client-Name: 1\nX-YouTube-Client-Version: $TUBE_VERSION\nCookie: SOCS=CAISAiAD\nContent-Type: application/json\n"
     } else if s.want is .Holding { .. } {
@@ -165,7 +170,7 @@ priv fn Worker.send(mut w: Worker, move s: Sent) needs { Host, std.sys.Clock } {
 }
 
 /// A YouTube Music request; `rest` is the body's own fields, each ending the context.
-priv fn Worker.call(mut w: Worker, endpoint: str, rest: str, auth: bool, move want: Want) needs { Host, std.sys.Clock } {
+fn Worker.call(mut w: Worker, endpoint: str, rest: str, auth: bool, move want: Want) needs { Host, std.sys.Clock } {
     let signed = auth && w.session.signed_in()
     let body = "{${w.context(signed)},$rest}"
     w.send(Sent { want: move want, url: "$MUSIC/youtubei/v1/$endpoint?prettyPrint=false", body, signed, tries: 0 })
@@ -304,16 +309,8 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
             if w.read_only { return }
             w.call("feedback", "\"feedbackTokens\":[${q(dial_token(song, id, pin))}]", true, .Done { what: "Speed dial" })
         }
-        .Lyrics { track } => {
-            let saved = stored("lyrics:${track.id}")
-            if saved.len() > 0 {
-                tell(news, .Lyrics { lyrics: std.json.decode<Lyrics>(saved) ?? Lyrics { id: track.id.clone() } })
-                return
-            }
-            let title = url_part(track.title)
-            let artist = if track.artists.len() > 0 { url_part(track.artists[0].name) } else { "" }
-            w.send(Sent { want: .Lyrics { track }, url: "https://lrclib.net/api/search?track_name=$title&artist_name=$artist", body: "", signed: false, tries: 0 })
-        }
+        .Lyrics { track } => w.words(track, news)
+        .Mean { all } => w.mean(all, news)
         .Played { id } => {
             if w.read_only || !w.session.signed_in() || w.sts == 0 { return }
             w.call("player", "\"videoId\":${q(id)},\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":${w.sts}}}", true, .Tracking)
@@ -341,51 +338,6 @@ fn url_part(s: str) -> str {
 priv fn tell(news: std.sync.Channel<News>, move n: News) needs { Host } {
     let _ = news.send(move n)
     Host.wake()
-}
-
-/// "[01:02.34] words" lines.
-fn parse_lrc(s: str) -> Vec<Line> {
-    let out: Vec<Line> = []
-    for raw in s.split("\n") {
-        let line = raw.trim()
-        if !line.starts_with("[") { continue }
-        let end = line.find("]") ?? 0
-        let colon = line.find(":") ?? 0
-        if end < 5 || colon == 0 || colon > end { continue }
-        let m = std.num.parse_u64(line[1..colon]) catch { _ => continue }
-        let sec = std.num.parse_f64(line[colon + 1..end]) catch { _ => continue }
-        out.push(Line { time: m.to_f64() * 60.0 + sec, text: line[end + 1..line.len()].trim().clone() })
-    }
-    out
-}
-
-/// The result whose length fits the song best, timed before plain.
-fn parse_lyrics(v: std.json.Value, t: Track) -> Lyrics {
-    let out = Lyrics { id: t.id.clone() }
-    let best: f64 = 1000.0
-    if !v.is_array() { return out }
-    for i in 0..v.len() {
-        let .Some(r) = v.at_view(i) else { continue }
-        let d = if at(r, "duration") is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }
-        let off = std.f64.abs(d - t.secs.to_f64())
-        if t.secs > 0 && off > 6.0 { continue }
-        let synced = str_at(r, "syncedLyrics")
-        let score = off + (if synced.len() > 0 { 0.0 } else { 100.0 })
-        if score >= best { continue }
-        if synced.len() > 0 {
-            best = score
-            out.synced = true
-            out.lines = parse_lrc(synced)
-        } else {
-            let plain = str_at(r, "plainLyrics")
-            if plain.len() == 0 { continue }
-            best = score
-            out.synced = false
-            out.lines = [Line { time: -1.0, text: l.clone() } for l in plain.split("\n")]
-        }
-        out.source = if out.synced { "lrclib-synced" } else { "lrclib-plain" }
-    }
-    out
 }
 
 /// Keeps cookies Google replaced. The entry is read again first: the Rust app may have
@@ -425,7 +377,7 @@ fn Worker.upkeep(mut w: Worker) needs { Host, std.sys.Clock } {
 fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
     let .Some(s) = w.sent.remove(ev.id) else { return }
     if (s.signed || s.want is .Rotate) && cookies.len() > 0 { w.keep_cookies(cookies) }
-    let retry = ev.status == 0 || ev.status == 403 || ev.status >= 500
+    let retry = ev.status == 0 || ev.status >= 500 || (ev.status == 403 && !(s.want is .Words { .. }))
     if retry && s.tries < 2 && !(s.want is .Rotate) && !(s.want is .Done { .. }) {
         w.send(Sent { tries: s.tries + 1, ..s })
         return
@@ -491,11 +443,10 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             let stream = if ok { parse_player(v) } else { Stream { refused: failure(ev.status) } }
             tell(news, .Stream { generation, stream })
         }
-        .Lyrics { track } => {
-            let l = parse_lyrics(v, track)
-            if ok { let _ = Host.store_put("lyrics:${track.id}", std.json.encode(l)) }
-            tell(news, .Lyrics { lyrics: l })
-        }
+        .Words { what, id } => w.words_in(what, id, ok, ev.status, body, v, news)
+        .Check => w.check_done(body)
+        .Pass => { if ok { w.pass_in(v) } }
+        .Mean { all, step } => w.meant(all, step, ok, v, news)
         .Tracking => {
             let url = str_at(v, "playbackTracking/videostatsPlaybackUrl/baseUrl")
             if url.len() == 0 { return }

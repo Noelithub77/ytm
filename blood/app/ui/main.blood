@@ -28,6 +28,8 @@ struct Loop {
     beat: f32 = -1.0
     /// When the last frame of a scroll was, how long frames take, and the time not yet shown.
     at: u64 = 0
+    /// When the lyrics' clock last moved.
+    sung: u64 = 0
     pace: f32 = 0.006
     owed: f32 = 0.0
     glided: u64 = 0
@@ -179,6 +181,18 @@ priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) n
     r.invalidate(.Main)
 }
 
+/// Keeps the lyrics' clock even: the player's own position comes in steps of a sound buffer.
+priv fn Loop.sings(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let dt = if l.sung == 0 { 0.0f64 } else { min_f((now - l.sung).to_f64() / 1000000000.0, 1.0) }
+    l.sung = now
+    let to = s.position()
+    let next = s.sing + (if s.playing { dt * (if s.on("tempo") { s.num("speed") } else { 1.0 }) } else { 0.0 })
+    let off = to - next
+    s.sing = if !s.playing || std.f64.abs(off) > 0.25 { to } else { max_f(next + off * min_f(dt * 6.0, 1.0), s.sing) }
+    if s.singing() { r.invalidate(.Main) }
+}
+
 /// Opens and closes the sidebar, the queue and Now Playing.
 priv fn Loop.slides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
     let goals = [s.side_goal(), (if s.queue_open { s.queue_set } else { 0.0 }), (if s.now { 1.0 } else { 0.0 })]
@@ -301,6 +315,7 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
     }
     if fresh { r.invalidate(.Main) }
     l.sounds(mut s)
+    l.sings(mut s, mut r)
     l.glides(mut s, mut r)
     l.slides(mut s, mut r)
     if s.dirty { l.pictures(mut s, mut r) }
@@ -324,7 +339,7 @@ fn keep_prefs(s: State) needs { Host } { let _ = Host.store_put("prefs", std.jso
 
 fn load_state() -> State needs { Host } {
     let prefs = std.json.decode<Prefs>(stored("prefs")) catch { _ => import_prefs() }
-    if prefs.imported < 2 { import_settings(mut prefs) }
+    if prefs.imported < 3 { import_settings(mut prefs, prefs.imported) }
     let s = State.new(prefs)
     // The first frame shows what was there last time.
     for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }

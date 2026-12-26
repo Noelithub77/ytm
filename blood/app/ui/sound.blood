@@ -77,6 +77,7 @@ priv fn State.began(mut s: State) {
     s.goal = .None
     s.lyrics = Lyrics { id: t.id.clone() }
     s.lyrics_state = "loading"
+    s.sources = []
     s.lyrics_home()
     s.asks.push(.Lyrics { track: t.clone() })
     if s.on("autoplay") && s.at + 2 >= s.queue.len() && s.repeat is .Off { s.asks.push(.Radio { id: t.id.clone(), smart: false }) }

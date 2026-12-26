@@ -331,6 +331,22 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .QueueOpen => { s.queue_open = !s.queue_open; s.sliding = ""; s.save = true }
         .Rail => { s.rail = !s.rail; s.sliding = ""; s.save = true }
         .LyricsShow => { s.show_lyrics = !s.show_lyrics }
+        .LyricsFrom { source } => {
+            s.menu = .None
+            let list = sources_with(s.sources, source_order(s.setting("lyric_providers")))
+            // The listener's own first choice needs no note.
+            let id = s.playing_id()
+            keep_link(mut s.word_pins, id, if list.len() > 0 && s.sources[list[0]].source == source { "" } else { source })
+            s.save = true
+            s.pick_lyrics()
+        }
+        .LyricsShift { by } => {
+            let to = std.f64.round((s.word_shift() + by) * 10.0) / 10.0
+            let key = "${s.lyrics.id}|${s.lyrics.source}"
+            keep_link(mut s.shifts, key, if std.f64.abs(to) < 0.05 { "" } else { "$to" })
+            s.save = true
+        }
+        .LyricsCopy => { s.menu = .None; s.copied = s.words_text(); s.say("Lyrics copied", mut c) }
         .MenuAt { menu } => { s.menu = .Some(move menu) }
         .MenuClose => { s.menu = .None }
         .PlayNext { track } => {
@@ -452,11 +468,12 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             for t in tracks { if have.insert(t.id.clone()) { s.queue.push(t.clone()) } }
             s.save = true
         }
-        .Lyrics { lyrics } => {
-            if lyrics.id != s.playing_id() { return false }
-            s.lyrics_state = if lyrics.lines.len() == 0 { "none" } else if lyrics.synced { "synced" } else { "plain" }
-            s.lyrics = move lyrics
+        .Lyrics { id, sources } => {
+            if id != s.playing_id() { return false }
+            s.sources = move sources
+            s.pick_lyrics()
         }
+        .Meanings { all } => s.meanings_in(all)
         .Played => { s.asks.push(.Open { key: "history", force: true }) }
         .Failed { key, why } => {
             if key.len() == 0 { s.say(why, mut c) } else { s.failed.insert(key, why) }

@@ -43,6 +43,7 @@ void ytmh_wake_clear(void);
 void ytmh_request(uint64_t id, const uint8_t *url, size_t url_n, const uint8_t *head, size_t head_n,
                   const uint8_t *body, size_t body_n, uint32_t timeout_ms);
 int32_t ytmh_reply_wait(HostEvent *out);          // waits; 0 once stopped
+void ytmh_browser_check(uint64_t id); // Better Lyrics' own page in a web view, by the Rust app; its answer comes as a reply
 void ytmh_ask(void); // makes reply_wait return HOST_ASK: the UI has something for the worker
 uint64_t ytmh_reply_take(uint8_t *out, size_t n); // the reply just waited for
 
@@ -95,6 +96,7 @@ uint64_t ytmh_timezone(uint8_t *out, size_t n);
 int32_t ytmh_utc_offset_minutes(void);
 
 // Internal.
+void net_answer(uint64_t id, uint32_t status, uint8_t *data, size_t n); // a reply from elsewhere; takes data
 char *host_dup(const uint8_t *s, size_t n);
 const char *host_data_dir(void);
 int net_start(void);

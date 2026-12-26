@@ -39,6 +39,7 @@ shareable extern service Host {
     fn wake() = "ytmh_wake"
     fn wake_clear() = "ytmh_wake_clear"
     fn request(id: u64, url: [u8], head: [u8], body: [u8], timeout_ms: u32) = "ytmh_request"
+    fn browser_check(id: u64) = "ytmh_browser_check"
     fn ask() = "ytmh_ask"
     fn reply_wait(mut out: HostEvent) -> i32 = "ytmh_reply_wait"
     fn reply_take(mut out: [u8]) -> u64 = "ytmh_reply_take"

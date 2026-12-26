@@ -1,0 +1,432 @@
+/// Lyrics as each source writes them (LRC, QQ Music's QRC, Apple's TTML), read into one shape.
+namespace ytm
+
+/// A timed word, or a piece of one: `glued` to the piece before it. `under`: background vocals.
+@derive(Eq, std.Json)
+pub struct Part { at: f64 = 0.0, len: f64 = 0.0, text: str = "", glued: bool = false, under: bool = false }
+
+@derive(Eq, std.Json)
+pub struct Line {
+    time: f64 = 0.0
+    len: f64 = 0.0
+    text: str = ""
+    parts: Vec<Part> = []
+    /// Who sings: the first singer 1, the second 2; 0 for everyone.
+    side: u32 = 0
+    /// Nobody sings, for more than five seconds.
+    gap: bool = false
+    /// How it's said in Latin letters, and what it means.
+    roman: str = ""
+    meaning: str = ""
+    /// Translations that came with the lyrics, by language.
+    meanings: Vec<Link> = []
+}
+
+/// One source's lyrics for a song.
+@derive(Eq, std.Json)
+pub struct Lyrics {
+    id: str = ""
+    synced: bool = false
+    /// Timed word by word.
+    words: bool = false
+    source: str = ""
+    lang: str = ""
+    writers: Vec<str> = []
+    lines: Vec<Line> = []
+}
+
+/// Every source: the Rust app's key for it, its name, and how finely it's timed. In the order
+/// they come in until the listener changes it.
+const SOURCES: [(str, str, str); 13] = [
+    ("bLyrics-richsynced", "Better Lyrics", "Word by word"), ("unison-richsynced", "Unison", "Word by word"), ("binimum-richsynced", "BiniLyrics", "Word by word")
+    ("unison-wordsynced", "Unison", "Words"), ("portato-richsynced", "QQ Music", "Word by word"), ("bLyrics-synced", "Better Lyrics", "Line by line")
+    ("unison-synced", "Unison", "Line by line"), ("binimum-synced", "BiniLyrics", "Line by line"), ("lrclib-synced", "LRCLib", "Line by line")
+    ("legato-synced", "KuGou", "Line by line"), ("unison-plain", "Unison", "Not timed"), ("lrclib-plain", "LRCLib", "Not timed"), ("yt-lyrics", "YouTube Music", "Not timed")
+]
+fn source_name(key: str) -> str { for (k, name, _) in SOURCES { if k == key { return name.clone() } }; key.clone() }
+fn source_timing(key: str) -> str { for (k, _, timing) in SOURCES { if k == key { return timing.clone() } }; "" }
+
+/// The listener's order, as the Rust app saves it: keys by commas, "d_" before one that's off.
+fn source_order(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for x in text.split(",") {
+        let on = !x.starts_with("d_")
+        let key = if on { x.clone() } else { x[2..x.len()].clone() }
+        for (k, _, _) in SOURCES { if k == key { out.push((key.clone(), on)) } }
+    }
+    for i in 0..SOURCES.len() {
+        let key = SOURCES[i].0
+        let have = false
+        for (k, _) in out { if k == key { have = true } }
+        // One it doesn't list goes after the one that comes before it here.
+        if have { continue }
+        let at: u64 = if i == 0 { 0 } else { out.len() }
+        if i > 0 { for j in 0..out.len() { if out[j].0 == SOURCES[i - 1].0 { at = j + 1 } } }
+        let _ = try out.insert(at, (key.clone(), true))
+    }
+    out
+}
+
+/// The sources that have the song, in the listener's order.
+fn sources_with(all: Vec<Lyrics>, order: Vec<(str, bool)>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for (key, on) in order { if on { for i in 0..all.len() { if all[i].source == key { out.push(i) } } } }
+    out
+}
+
+priv fn lyrics(source: str, move lines: Vec<Line>, secs: f64) -> Lyrics {
+    let out = Lyrics { source: source.clone() }
+    for l in lines { if l.time > 0.0 { out.synced = true }; if l.parts.len() > 0 { out.words = true } }
+    out.lines = if out.synced { with_gaps(lines, secs) } else { [Line { time: -1.0, text: l.text.clone() } for l in lines] }
+    out
+}
+
+/// Whether any line is sung.
+fn Lyrics.sung(l: Lyrics) -> bool { for x in l.lines { if !x.gap && x.text.len() > 0 { return true } }; false }
+
+const BREAK: f64 = 5.0
+
+/// Breaks of more than five seconds as lines of their own, and none that are only empty.
+priv fn with_gaps(lines: Vec<Line>, secs: f64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let end: f64 = 0.0
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        if l.text.len() == 0 { continue }
+        if l.time - end > BREAK { out.push(Line { time: end, len: l.time - end, gap: true }) }
+        if l.len <= 0.0 { l.len = max_f((if i + 1 < lines.len() { lines[i + 1].time } else { secs }) - l.time, 0.0) }
+        end = max_f(end, l.time + l.len)
+        out.push(l)
+    }
+    if secs - end > BREAK && out.len() > 0 { out.push(Line { time: end, len: secs - end, gap: true }) }
+    out
+}
+
+fn max_f(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+fn min_f(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+/// Pieces as the source has them, spaces and all, made into words: each gets its share of the
+/// time by its length. Answers with the text of the line.
+priv fn take_parts(mut l: Line, raw: Vec<Part>) {
+    let said: str = ""
+    let glued: [bool; 2] = [false, false]
+    for p in raw {
+        let k: u64 = if p.under { 1 } else { 0 }
+        let from: u64 = 0
+        let n: f64 = 0.0
+        let done: f64 = 0.0
+        for i in 0..p.text.len() { if p.text.byte(i) > 32 { n += 1.0 } }
+        while from < p.text.len() {
+            if p.text.byte(from) <= 32 { glued[k] = false; from += 1; continue }
+            let to = from
+            while to < p.text.len() && p.text.byte(to) > 32 { to += 1 }
+            let text = p.text[from..to].clone()
+            if !p.under { if !glued[0] && said.len() > 0 { said.push(" ") }; said.push(text) }
+            l.parts.push(Part { at: p.at + p.len * done / n, len: p.len * (to - from).to_f64() / n, text, glued: glued[k], under: p.under })
+            done += (to - from).to_f64()
+            glued[k] = true
+            from = to
+        }
+    }
+    if l.text.len() == 0 { l.text = said }
+}
+fn max_u(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+fn plain_lines(text: str) -> Vec<Line> { [Line { text: x.trim().clone() } for x in text.split("\n")] }
+
+// Credits some sources put among the lines.
+priv const WRITERS: [str; 14] = ["词", "詞", "作词", "作詞", "曲", "作曲", "词曲", "詞曲", "writtenby", "lyricsby", "composedby", "lyricist", "composer", "作词作曲"]
+priv const CREDITS: [str; 32] = [
+    "编曲", "編曲", "和声", "和聲", "混音", "吉他", "制作人", "製作人", "演唱", "原唱", "翻唱", "后期", "後期", "和音", "录音", "錄音", "策划", "伴奏", "海报", "旁白"
+    "producedby", "arrangedby", "mixing", "mastering", "vocal", "vocals", "guitar", "bass", "drums", "producer", "arranger", "母带"
+]
+
+/// "作词 : A/B" is not sung: whether a line is a credit, and the writers it names.
+priv fn credit(text: str, mut writers: Vec<str>) -> bool {
+    let wide = text.find("：") ?? text.len()
+    let thin = text.find(":") ?? text.len()
+    let i = min_u(wide, thin)
+    if i == text.len() || i > 40 { return false }
+    let name = std.text.lower(text[0..i].clone().replace(" ", ""))
+    for w in WRITERS {
+        if w != name { continue }
+        let names: str = text[i + (if wide < thin { 3 } else { 1 })..text.len()].clone()
+        for part in names.replace("、", "/").replace("，", "/").replace(",", "/").split("/") { let who = part.trim().clone(); if who.len() > 0 && !writers.contains(who) { writers.push(who) } }
+        return true
+    }
+    for c in CREDITS { if c == name { return true } }
+    false
+}
+
+/// "01:02.34" or "1:02:03.4" in seconds.
+fn clock_time(s: view str) -> Option<f64> {
+    let out: f64 = 0.0
+    let n: u64 = 0
+    for p in s.trim().split(":") {
+        if p.len() == 0 || p.byte(0) < '0' || p.byte(0) > '9' { return .None }
+        out = out * 60.0 + (std.num.parse_f64(p) catch { _ => return .None })
+        n += 1
+    }
+    if n < 2 { .None } else { .Some(out) }
+}
+
+/// Pieces between `<time>` marks.
+priv fn stamped(text: str, under: bool, mut out: Vec<Part>) {
+    let from: u64 = 0
+    let any = false
+    while from < text.len() {
+        let open = text.find_from("<", from) ?? text.len()
+        let close = if open < text.len() { text.find_from(">", open) ?? text.len() } else { text.len() }
+        let time: Option<f64> = if close < text.len() { clock_time(text[open + 1..close]) } else { .None }
+        let end = if time is .Some(_) { open } else if close < text.len() { close + 1 } else { text.len() }
+        if out.len() > 0 && any { let k = out.len() - 1; out[k].text.push(text[from..end]) }
+        let .Some(at) = time else { from = end; continue }
+        if any { let k = out.len() - 1; if out[k].len == 0.0 { out[k].len = max_f(at - out[k].at, 0.0) } }
+        out.push(Part { at, under })
+        any = true
+        from = close + 1
+    }
+}
+
+/// "[01:02.34] words", also with "<01:02.34>" before each word and "[bg: …]" after them.
+fn read_lrc(text: str, secs: f64, source: str) -> Lyrics {
+    let lines: Vec<Line> = []
+    let writers: Vec<str> = []
+    let shift: f64 = 0.0
+    for raw in text.split("\n") {
+        let x: str = raw.trim().clone()
+        if x.starts_with("[offset:") { shift = (std.num.parse_f64(x[8..max_u(x.len(), 9) - 1].trim()) ?? 0.0) / 1000.0; continue }
+        let from: u64 = 0
+        let times: Vec<f64> = []
+        while from < x.len() && x.byte(from) == '[' {
+            let end = x.find_from("]", from) ?? x.len()
+            if end == x.len() { break }
+            let .Some(t) = clock_time(x[from + 1..end]) else { break }
+            times.push(t)
+            from = end + 1
+            while from < x.len() && x.byte(from) == ' ' { from += 1 }
+        }
+        if times.len() == 0 { continue }
+        let rest = x[from..x.len()].trim().clone()
+        let l = Line { time: times[0] }
+        let raw_parts: Vec<Part> = []
+        let bg = rest.find("[bg:") ?? rest.len()
+        stamped(rest[0..bg].clone(), false, mut raw_parts)
+        if bg < rest.len() && rest.ends_with("]") { stamped(rest[bg + 4..rest.len() - 1].clone(), true, mut raw_parts) }
+        if raw_parts.len() > 0 { take_parts(mut l, raw_parts) } else { l.text = rest[0..bg].trim().clone() }
+        if credit(l.text, mut writers) { continue }
+        lines.push(move l)
+    }
+    for i in 0..lines.len() {
+        let next = if i + 1 < lines.len() { lines[i + 1].time } else { max_f(secs, lines[i].time) }
+        lines[i].len = max_f(next - lines[i].time, 0.0)
+        for k in 0..lines[i].parts.len() { if lines[i].parts[k].len == 0.0 { lines[i].parts[k].len = min_f(max_f(next - lines[i].parts[k].at, 0.0), 1.5) } }
+    }
+    if shift != 0.0 { for i in 0..lines.len() { lines[i].time -= shift; for k in 0..lines[i].parts.len() { lines[i].parts[k].at -= shift } } }
+    let out = lyrics(source, lines, secs)
+    out.writers = writers
+    out
+}
+
+/// QQ Music's "[start,length]text(start,length)text(start,length)", in milliseconds.
+fn read_qrc(text: str, secs: f64, source: str) -> Lyrics {
+    let lines: Vec<Line> = []
+    let writers: Vec<str> = []
+    let i = text.find("LyricContent=\"") ?? text.len()
+    let whole = if i < text.len() { let to = text.find_from("\"/>", i + 14) ?? text.len(); text[i + 14..to].clone().replace("&quot;", "\"").replace("&amp;", "&") } else { text.clone() }
+    for raw in whole.split("\n") {
+        let x: str = raw.trim().clone()
+        let end = x.find("]") ?? 0
+        if !x.starts_with("[") || end == 0 { continue }
+        let .Some((at, len)) = pair(x[1..end]) else { continue }
+        let l = Line { time: at, len }
+        let parts: Vec<Part> = []
+        let (from, look) = (end + 1, end + 1)
+        while look < x.len() {
+            let open = x.find_from("(", look) ?? x.len()
+            let close = if open < x.len() { x.find_from(")", open) ?? x.len() } else { x.len() }
+            if close == x.len() { break }
+            look = open + 1
+            let .Some((at, len)) = pair(x[open + 1..close]) else { continue }
+            parts.push(Part { at, len, text: x[from..open].clone() })
+            from = close + 1
+            look = from
+        }
+        // The first line is often "Title - Artist (translator)", every piece as long.
+        let even = parts.len() > 2 && lines.len() < 5
+        for p in parts { if std.f64.abs(p.len - parts[0].len) > 0.01 { even = false } }
+        take_parts(mut l, parts)
+        if even || credit(l.text, mut writers) { continue }
+        lines.push(move l)
+    }
+    let out = lyrics(source, lines, secs)
+    out.writers = writers
+    out
+}
+priv fn pair(s: view str) -> Option<(f64, f64)> {
+    let i = s.find(",") ?? 0
+    if i == 0 { return .None }
+    let a = std.num.parse_u64(s[0..i]) catch { _ => return .None }
+    let b = std.num.parse_u64(s[i + 1..s.len()]) catch { _ => return .None }
+    .Some((a.to_f64() / 1000.0, b.to_f64() / 1000.0))
+}
+
+/// An element, or a run of text when it has no name. Kids are places in the list it is in.
+struct Tag { name: str = "", text: str = "", attrs: Vec<Link> = [], kids: Vec<u64> = [] }
+
+priv fn bytes_text(b: [u8]) -> str { std.text.from_utf8_slice(b) ?? "" }
+
+priv fn tree(text: str) -> Vec<Tag> {
+    let all: Vec<Tag> = [Tag { name: "root" }]
+    let open: Vec<u64> = [0]
+    let scan = xml.Scanner.with_options(xml.Options { reject_duplicate_attrs: false })
+    scan.try_push(text) catch { _ => return all }
+    scan.finish()
+    loop {
+        let step = scan.next() catch { _ => return all }
+        let .Token { token } = step else { return all }
+        let buf = scan.buffer()
+        let up = open[open.len() - 1]
+        match token.kind {
+            .Text | .Cdata => {
+                let said = if token.kind is .Text { xml.decode(token.content(buf)) } else { bytes_text(token.content(buf)) }
+                all.push(Tag { text: said })
+                all[up].kids.push(all.len() - 1)
+            }
+            .StartTag | .EmptyTag => {
+                let tag = Tag { name: bytes_text(token.local(buf)) }
+                let attrs = token.attrs(buf)
+                while attrs.next(buf) is .Some(a) { tag.attrs.push(Link { name: bytes_text(a.local(buf)), id: a.value(buf) }) }
+                all.push(tag)
+                all[up].kids.push(all.len() - 1)
+                if token.kind is .StartTag { open.push(all.len() - 1) }
+            }
+            .EndTag => { if open.len() > 1 { let _ = try open.pop() } }
+            _ => {}
+        }
+    }
+}
+priv fn Tag.attr(t: Tag, name: str) -> str { for a in t.attrs { if a.name == name { return a.id.clone() } }; "" }
+/// Every element with the name under `from`, in order.
+priv fn named(all: Vec<Tag>, from: u64, name: str, mut out: Vec<u64>) {
+    for k in all[from].kids { if all[k].name == name { out.push(k) }; named(all, k, name, mut out) }
+}
+priv fn tags(all: Vec<Tag>, name: str) -> Vec<u64> { let out: Vec<u64> = []; named(all, 0, name, mut out); out }
+priv fn words_in(all: Vec<Tag>, i: u64) -> str {
+    let out = all[i].text.clone()
+    for k in all[i].kids { out.push(words_in(all, k)) }
+    out
+}
+
+priv fn ttml_time(s: str) -> f64 {
+    if clock_time(s) is .Some(t) { return t }
+    for (unit, much) in [("ms", 0.001f64), ("h", 3600.0f64), ("m", 60.0f64), ("s", 1.0f64)] {
+        if s.ends_with(unit) { return (std.num.parse_f64(s[0..s.len() - unit.len()]) ?? 0.0) * much }
+    }
+    std.num.parse_f64(s) ?? 0.0
+}
+
+/// A line's timed pieces, those of its background vocals too.
+priv fn ttml_parts(all: Vec<Tag>, i: u64, under: bool, mut out: Vec<Part>) -> bool {
+    let timed = false
+    for k in all[i].kids {
+        let t = all[k]
+        if t.name.len() == 0 {
+            let at = if out.len() > 0 { out[out.len() - 1].at + out[out.len() - 1].len } else { 0.0 }
+            out.push(Part { at, text: t.text.clone(), under })
+        } else if t.name == "span" {
+            if t.attr("role") == "x-bg" { if ttml_parts(all, k, true, mut out) { timed = true }; continue }
+            // Translations and the like written in place.
+            if t.attr("role").len() > 0 { continue }
+            let at = ttml_time(t.attr("begin"))
+            out.push(Part { at, len: max_f(ttml_time(t.attr("end")) - at, 0.0), text: words_in(all, k), under })
+            timed = true
+        }
+    }
+    timed
+}
+
+/// The translations or the romanization a file has beside its lines, each named by its line's key.
+priv fn said_too(all: Vec<Tag>, outer: str, keys: Vec<str>, mut lines: Vec<Line>) {
+    for o in tags(all, outer) {
+        for g in all[o].kids {
+            let lang = if all[g].attr("lang").len() > 0 { all[g].attr("lang") } else { all[o].attr("lang") }
+            for x in all[g].kids {
+                let key = all[x].attr("for")
+                let said = one_space(words_in(all, x))
+                if key.len() == 0 || said.len() == 0 { continue }
+                for i in 0..keys.len() {
+                    if keys[i] != key { continue }
+                    if outer == "translations" { lines[i].meanings.push(Link { name: lang.clone(), id: said.clone() }) } else { lines[i].roman = said.clone() }
+                }
+            }
+        }
+    }
+}
+
+/// Apple's format, which Better Lyrics, BiniLyrics and Unison send: word times, who sings,
+/// translations and romanization.
+fn read_ttml(text: str, secs: f64) -> Lyrics {
+    let all = tree(text.replace("\\\"", "\""))
+    let singers = Map.new<str, u32>()
+    let nth: u32 = 0
+    for a in tags(all, "agent") {
+        let kind = all[a].attr("type")
+        if kind == "person" || kind == "character" { nth += 1; singers.insert(all[a].attr("id"), if nth % 2 == 1 { 1u32 } else { 2u32 }) }
+    }
+    let lines: Vec<Line> = []
+    let keys: Vec<str> = []
+    for p in tags(all, "p") {
+        if all[p].attr("begin").len() == 0 { continue }
+        let at = ttml_time(all[p].attr("begin"))
+        let l = Line { time: at, len: ttml_time(all[p].attr("end")) - at, side: singers.lookup(all[p].attr("agent")) ?? 0u32 }
+        let parts: Vec<Part> = []
+        if ttml_parts(all, p, false, mut parts) { take_parts(mut l, parts) } else { l.text = one_space(words_in(all, p)) }
+        lines.push(move l)
+        keys.push(all[p].attr("key"))
+    }
+    said_too(all, "translations", keys, mut lines)
+    said_too(all, "transliterations", keys, mut lines)
+    let whole = secs
+    for b in tags(all, "body") { if all[b].attr("dur").len() > 0 { whole = ttml_time(all[b].attr("dur")) } }
+    let out = lyrics("", lines, whole)
+    for t in tags(all, "tt") { out.lang = all[t].attr("lang") }
+    for w in tags(all, "songwriter") { let who = words_in(all, w).trim().clone(); if who.len() > 0 && !out.writers.contains(who) { out.writers.push(who) } }
+    out
+}
+fn one_space(s: str) -> str {
+    let out: str = ""
+    for w in s.replace("\n", " ").replace("\t", " ").split(" ") { if w.len() == 0 { continue }; if out.len() > 0 { out.push(" ") }; out.push(w) }
+    out
+}
+
+test "word times in LRC become words, with background vocals apart" {
+    let l = read_lrc("[ti:Song]\n[00:01.00]作词 : A/B\n[00:10.00]<00:10.00>Hello <00:10.50>wor<00:10.80>ld <00:11.00>[bg: <00:11.20>oh yeah<00:12.20>]\n[00:14.00]Next", 60.0, "x")
+    assert l.words && l.writers == ["A", "B"]
+    // The break before it, then the line.
+    assert l.lines[0].gap && l.lines[0].len == 10.0
+    let p = l.lines[1].parts
+    assert l.lines[1].text == "Hello world"
+    assert p[1].text == "wor" && !p[1].glued && p[2].text == "ld" && p[2].glued
+    assert p[3].text == "oh" && p[3].under && p[4].text == "yeah" && p[4].at > 11.5
+}
+
+test "a TTML file with an unbound prefix, two singers and formatted spacing" {
+    let l = read_ttml("<tt xml:lang=\"ko\"><head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/><ttm:agent type=\"person\" xml:id=\"v2\"/><iTunesMetadata><translations><translation xml:lang=\"en\"><text for=\"L1\">Hi &amp; bye</text></translation></translations></iTunesMetadata></metadata></head><body dur=\"20.0\"><div><p begin=\"1.0\" end=\"2.5\" ttm:agent=\"v2\" itunes:key=\"L1\"><span begin=\"1.0\" end=\"1.5\">안</span><span begin=\"1.5\" end=\"2.0\">녕</span>\n   <span begin=\"2.0\" end=\"2.5\">bye</span></p></div></body></tt>", 30.0)
+    assert l.words && l.lang == "ko" && l.lines[0].side == 2
+    assert l.lines[0].text == "안녕 bye"
+    assert l.lines[0].meanings[0].id == "Hi & bye"
+    assert l.lines[1].gap && l.lines[1].time + l.lines[1].len == 20.0
+}
+
+test "QQ Music's lines, without the title it starts with" {
+    let l = read_qrc("[0,900]A(0,300) -(300,300) B(600,300)\n[1000,2000]One(1000,500) two(1500,700)", 4.0, "x")
+    assert l.lines.len() == 1 && l.lines[0].parts[1].text == "two" && l.lines[0].parts[1].at == 1.5
+}
+
+test "a saved source order keeps what's off, and new sources find their place" {
+    let o = source_order("lrclib-synced,d_unison-richsynced")
+    assert o[0].0 == "bLyrics-richsynced" && o[0].1
+    assert o.len() == SOURCES.len()
+    for (key, on) in o { if key == "unison-richsynced" { assert !on } }
+}

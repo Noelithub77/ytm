@@ -39,6 +39,9 @@ struct Prefs {
     sorts: Vec<Link> = []
     side_set: f32 = SIDE_W
     queue_set: f32 = 340.0
+    /// The lyrics source picked for a song, and seconds they come later, by "song|source".
+    word_pins: Vec<Link> = []
+    shifts: Vec<Link> = []
 }
 
 struct State {
@@ -88,6 +91,12 @@ struct State {
 
     lyrics: Lyrics = Lyrics {}
     lyrics_state: str = "none"
+    /// Every source that has the song playing.
+    sources: Vec<Lyrics> = []
+    word_pins: Vec<Link> = []
+    shifts: Vec<Link> = []
+    /// The song's position, moving evenly between the player's own steps.
+    sing: f64 = 0.0
     liked: Map<str, bool>
     dial_order: Vec<str> = []
     drag: Option<u64> = .None
@@ -293,6 +302,9 @@ enum Msg {
     QueueOpen
     Rail
     LyricsShow
+    LyricsFrom { source: str }
+    LyricsShift { by: f64 }
+    LyricsCopy
     MenuAt { menu: Menu }
     MenuClose
     PlayNext { track: Track }
@@ -341,8 +353,9 @@ fn State.prefs(s: State) -> Prefs {
         queue_open: s.queue_open, rail: s.rail
         dial_order: s.dial_order.clone(), country: s.country.clone()
         queue: s.queue.clone(), at: s.at, pos: s.position()
-        set: settings_kept(s.set), imported: 2
+        set: settings_kept(s.set), imported: 3
         sorts: s.sorts.clone(), side_set: s.side_set, queue_set: s.queue_set
+        word_pins: s.word_pins.clone(), shifts: s.shifts.clone()
     }
 }
 

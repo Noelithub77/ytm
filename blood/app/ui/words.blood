@@ -1,0 +1,293 @@
+/// The lyrics in Now playing: what's being sung lit, word by word where the source has it.
+namespace ytm
+
+/// How far ahead of the sound words and lines light, as Better Lyrics has them.
+priv const LEAD_WORDS: f64 = 0.15
+priv const LEAD_LINES: f64 = 0.115
+/// Lit words go back to dim over this long once their line is over.
+priv const FADE: f64 = 0.5
+
+/// The song's own timing for a source, which the listener set.
+fn State.word_shift(s: State) -> f64 {
+    let key = "${s.lyrics.id}|${s.lyrics.source}"
+    for x in s.shifts { if x.name == key { return std.num.parse_f64(x.id) ?? 0.0 } }
+    0.0
+}
+
+/// The moment of the song the lyrics are at.
+fn State.sing_at(s: State) -> f64 {
+    let at = if s.seeking is .Some(_) { s.position() } else { s.sing }
+    at + (if s.lyrics.words { LEAD_WORDS } else { LEAD_LINES }) - s.num("lyric_offset") - s.word_shift()
+}
+
+/// The line being sung, or sung last.
+fn State.sung(s: State) -> u64 {
+    let now = s.sing_at()
+    let at: u64 = 0
+    for i in 0..s.lyrics.lines.len() { if s.lyrics.lines[i].time <= now { at = i } else { break } }
+    at
+}
+
+/// Whether words are lighting up now, which takes every frame.
+fn State.singing(s: State) -> bool {
+    if s.now_x == 0.0 || !s.show_lyrics || !s.lyrics.words || !s.playing || s.lyrics.lines.len() == 0 { return false }
+    let l = s.lyrics.lines[s.sung()]
+    l.parts.len() > 0 && s.sing_at() < l.time + l.len + FADE
+}
+
+/// Shows the source picked for the song, or the first of the listener's that has it.
+fn State.pick_lyrics(mut s: State) {
+    let list = sources_with(s.sources, source_order(s.setting("lyric_providers")))
+    let id = s.playing_id()
+    if list.len() == 0 { s.lyrics = Lyrics { id }; s.lyrics_state = "none"; return }
+    let ix = list[0]
+    for p in s.word_pins { if p.name == id { for i in list { if s.sources[i].source == p.id { ix = i } } } }
+    let had = s.lyrics.source.clone()
+    s.lyrics = s.sources[ix].clone()
+    s.lyrics_state = if s.lyrics.synced { "synced" } else { "plain" }
+    if had != s.lyrics.source { s.lyrics_y = 0.0; s.lyrics_glide = Glide {} }
+    s.ask_meanings()
+}
+
+priv fn same_language(a: str, b: str) -> bool { a.len() > 1 && b.len() > 1 && a[0..2] == b[0..2] }
+
+/// Fills in what came with the lyrics, and asks for the rest when it's shown.
+fn State.ask_meanings(mut s: State) {
+    let to = s.setting("lyric_lang")
+    let ask: Vec<str> = []
+    for i in 0..s.lyrics.lines.len() {
+        s.lyrics.lines[i].meaning = ""
+        for m in s.lyrics.lines[i].meanings.clone() { if same_language(m.name, to) { s.lyrics.lines[i].meaning = m.id.clone() } }
+        let l = s.lyrics.lines[i]
+        let short = (s.on("show_trans") && l.meaning.len() == 0) || (s.on("show_roman") && l.roman.len() == 0 && foreign(l.text))
+        if l.text.len() > 0 && short && !ask.contains(l.text) { ask.push(l.text.clone()) }
+    }
+    let strange = false
+    for t in ask { if foreign(t) { strange = true } }
+    if ask.len() == 0 || (same_language(s.lyrics.lang, to) && !strange) { return }
+    s.asks.push(.Mean { all: Meanings { id: s.lyrics.id.clone(), source: s.lyrics.source.clone(), lang: s.lyrics.lang.clone(), to, lines: ask } })
+}
+
+fn State.meanings_in(mut s: State, m: Meanings) {
+    if m.id != s.lyrics.id || m.source != s.lyrics.source || m.to != s.setting("lyric_lang") { return }
+    let at = Map.new<str, u64>()
+    for i in 0..m.lines.len() { at.insert(m.lines[i].clone(), i) }
+    for i in 0..s.lyrics.lines.len() {
+        if at.lookup(s.lyrics.lines[i].text) is .Some(k) {
+            if s.lyrics.lines[i].meaning.len() == 0 { s.lyrics.lines[i].meaning = m.trans[k].clone() }
+            if s.lyrics.lines[i].roman.len() == 0 { s.lyrics.lines[i].roman = m.roman[k].clone() }
+        }
+    }
+}
+
+/// One kept answer per name; an empty one takes it out.
+fn keep_link(mut all: Vec<Link>, name: str, id: str) {
+    all = [x.clone() for x in all if x.name != name]
+    if id.len() > 0 { all.push(Link { name: name.clone(), id: id.clone() }) }
+}
+
+fn State.words_text(s: State) -> str {
+    let out: str = ""
+    for l in s.lyrics.lines { if l.gap { continue }; if out.len() > 0 { out.push("\n") }; out.push(l.text) }
+    out
+}
+
+fn words_items(s: State) -> Vec<(str, str, Msg)> {
+    let out: Vec<(str, str, Msg)> = []
+    for i in sources_with(s.sources, source_order(s.setting("lyric_providers"))) {
+        let key = s.sources[i].source
+        out.push((if key == s.lyrics.source { I_CHECK } else { " " }, "${source_name(key)}, ${std.text.lower(source_timing(key))}", .LyricsFrom { source: key.clone() }))
+    }
+    if s.lyrics.lines.len() == 0 { out.push((" ", "No lyrics found", .MenuClose)); return out }
+    out.push(("", "", .Nothing))
+    out.push((if s.on("show_trans") { I_CHECK } else { " " }, "Translation", .Flip { key: "show_trans" }))
+    out.push((if s.on("show_roman") { I_CHECK } else { " " }, "In Latin letters", .Flip { key: "show_roman" }))
+    if s.lyrics.synced {
+        let by = s.word_shift()
+        out.push(("", "", .Nothing))
+        out.push((I_LEFT, "Show 0.1 s earlier", .LyricsShift { by: -0.1 }))
+        out.push((I_RIGHT, "Show 0.1 s later", .LyricsShift { by: 0.1 }))
+        if by != 0.0 { out.push((I_X, "Back to the source's timing (${shift_text(by)})", .LyricsShift { by: -by })) }
+    }
+    out.push(("", "", .Nothing))
+    out.push((I_COPY, "Copy lyrics", .LyricsCopy))
+    out
+}
+fn shift_text(x: f64) -> str { let n = ((if x < 0.0 { -x } else { x }) * 10.0 + 0.5).to_u64(); "${if x < 0.0 { "−" } else { "+" }}${n / 10}.${n % 10} s" }
+
+// ---- Laying out and drawing
+
+/// Sizes for one frame.
+struct Sung { w: f32, pt: f32, under: f32, small: f32, roman: bool, trans: bool, face: u8 }
+
+fn State.sung_sizes(s: State, w: f32) -> Sung {
+    let size = (27.0 * s.num("lyric_scale").to_f32() + 0.5).to_u64().to_f32()
+    let small = (max2(size * 0.6, 13.0) * s.num("lyric_deco_scale").to_f32() + 0.5).to_u64().to_f32()
+    Sung { w, pt: size, under: (size * 0.72 + 0.5).to_u64().to_f32(), small, roman: s.on("show_roman"), trans: s.on("show_trans"), face: match s.setting("lyric_weight") { "regular" => REGULAR, "medium" => MEDIUM, "extra_bold" => HEAVY, _ => SEMI } }
+}
+
+/// Which parts go on each row: whole words together, unless one alone is wider than the row.
+priv fn rows_of(mut v: ui.View<Msg>, l: Line, z: Sung, under: bool) -> Vec<Vec<(u64, f32)>> {
+    let size = if under { z.under } else { z.pt }
+    let space = size * 0.27
+    let out: Vec<Vec<(u64, f32)>> = []
+    let row: Vec<(u64, f32)> = []
+    let x: f32 = 0.0
+    let i: u64 = 0
+    while i < l.parts.len() {
+        if l.parts[i].under != under { i += 1; continue }
+        // A word and the pieces glued to it.
+        let word: Vec<(u64, f32)> = []
+        let wide: f32 = 0.0
+        let k = i
+        while k < l.parts.len() && l.parts[k].under == under && (k == i || l.parts[k].glued) {
+            let w = v.measure_text(l.parts[k].text, font(face_for(l.parts[k].text, z.face), size))
+            word.push((k, w))
+            wide += w
+            k += 1
+        }
+        i = k
+        let lead = if row.len() > 0 { space } else { 0.0 }
+        if row.len() > 0 && x + lead + wide > z.w { out.push(row); row = []; x = 0.0 }
+        for j in 0..word.len() {
+            let (n, w) = word[j]
+            let gap = if j == 0 && row.len() > 0 { space } else { 0.0 }
+            if x + gap + w > z.w && row.len() > 0 { out.push(row); row = []; x = 0.0; gap = 0.0 }
+            row.push((n, w))
+            x += gap + w
+        }
+    }
+    if row.len() > 0 { out.push(row) }
+    out
+}
+
+/// The height of text wrapped at `w`, broken where the toolkit breaks it: between words.
+priv fn text_h(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32) -> f32 {
+    let one = ceil(f.size_pt * 1.35)
+    let whole = v.measure_text(text, f)
+    if whole <= w - 1.0 { return one }
+    let rows: f32 = 1.0
+    let x: f32 = 0.0
+    let space = f.size_pt * 0.29
+    for t in text.split(" ") {
+        let wide = v.measure_text(t, f)
+        if x > 0.0 && x + space + wide > w - 1.0 { rows += 1.0; x = wide } else { x += wide + (if x > 0.0 { space } else { 0.0 }) }
+        while x > w { rows += 1.0; x -= w }
+    }
+    rows * one
+}
+
+priv fn line_h(mut v: ui.View<Msg>, l: Line, z: Sung) -> f32 {
+    if l.gap { return z.pt * 1.3 + 14.0 }
+    let h: f32 = 20.0
+    if l.parts.len() > 0 {
+        h += rows_of(mut v, l, z, false).len().to_f32() * ceil(z.pt * 1.3)
+        h += rows_of(mut v, l, z, true).len().to_f32() * ceil(z.under * 1.35)
+    } else { h += text_h(mut v, l.text, font(face_for(l.text, z.face), z.pt), z.w) }
+    if z.roman && l.roman.len() > 0 { h += text_h(mut v, l.roman, font(MEDIUM, z.small), z.w) }
+    if z.trans && l.meaning.len() > 0 { h += text_h(mut v, l.meaning, font(face_for(l.meaning, MEDIUM), z.small), z.w) }
+    h
+}
+
+fn lyrics_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    if s.lyrics.lines.len() == 0 {
+        v.col("none", ui.Box { w: pt(w), h: pt(h), justify: .Center }) { v => line(mut v, "t", if s.lyrics_state == "loading" { "" } else { "No lyrics for this song." }, MEDIUM, 16.0, ink(DIM), w) }
+        return
+    }
+    let z = s.sung_sizes(w - 24.0)
+    let hs = [line_h(mut v, l, z) for l in s.lyrics.lines]
+    let at = if s.lyrics.synced { s.sung() } else { 0 }
+    let above: f32 = 0.0
+    let whole: f32 = 0.0
+    for i in 0..hs.len() { if i < at { above += hs[i] }; whole += hs[i] }
+    let auto = above + (if s.lyrics.synced { hs[at] * 0.5 - h * 0.42 } else { -80.0 })
+    let y = round_to(between(v.spring("ly:${s.lyrics.id}", auto, motion.DRIFT) + s.lyrics_y - s.lyrics_glide.left, -h * 0.42, whole - h * 0.4) + 10000.0, s.scale) - 10000.0
+    let first: u64 = 0
+    let top = -y
+    while first + 1 < hs.len() && top + hs[first] < -80.0 { top += hs[first]; first += 1 }
+    let end = first
+    let below = top
+    while end < hs.len() && below < h + 80.0 { below += hs[end]; end += 1 }
+    let now = s.sing_at()
+    v.list("lyrics:${s.lyrics.id}:${s.lyrics.source}", ui.Box { w: pt(w), h: pt(h) }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: hs.len() }) { v =>
+        for i in first..end {
+            let l = s.lyrics.lines[i]
+            let rest: f32 = if !s.lyrics.synced { 0.9 } else if i < at { 0.3 } else { 0.42 }
+            if l.gap { rest_dots(mut v, i, l, w, hs[i], z, if i == at { now } else { -1.0 }) }
+            else {
+                // Lines sung over each other light together.
+                let on = s.lyrics.synced && l.time <= now && (i == at || (l.parts.len() > 0 && now < l.time + l.len))
+                sung_line(mut v, s, i, l, w, hs[i], z, on, now, rest)
+            }
+            if s.lyrics.synced { v.on_click(.SeekTo { to: l.time }) }
+        }
+    }
+}
+
+/// Three dots that fill through a break nobody sings over.
+priv fn rest_dots(mut v: ui.View<Msg>, i: u64, l: Line, w: f32, h: f32, z: Sung, now: f64) {
+    let side = z.pt * 0.34
+    v.row_at("l", i, ui.Box { w: pt(w), h: pt(h), align: .Center, gap: side * 0.8 }) { v =>
+        for k in 0..3 {
+            let full = if now < 0.0 { 0.0f32 } else { between(((now - l.time) / max_f(l.len, 0.1) * 3.0 - k.to_f64()).to_f32(), 0.0, 1.0) }
+            v.rect("d$k", ui.Box { w: pt(side), h: pt(side), style: v.style(ui.Style { corners: .Circle, bg: .Some(glass(0.2 + 0.8 * full)) }) })
+        }
+    }
+}
+
+priv fn sung_line(mut v: ui.View<Msg>, s: State, i: u64, l: Line, w: f32, h: f32, z: Sung, on: bool, now: f64, rest: f32) {
+    let far = l.side == 2 && s.lyrics.words
+    let edge: ui.Align = if far { .End } else { .Start }
+    let line_lit = v.spring("lit$i", if on { 1.0 } else { rest }, motion.REFLOW)
+    v.col_at("l", i, ui.Box { w: pt(w), h: pt(h), align: edge, justify: .Center }) { v =>
+        if l.parts.len() > 0 {
+            // Sung words stay lit until the line is over, then fade.
+            let glow = if on { 1.0f32 } else if now > l.time { between(1.0 - ((now - max_f(l.time + l.len, l.time)) / FADE).to_f32(), 0.0, 1.0) } else { 0.0f32 }
+            let dim = v.spring("dim$i", if on { 0.42 } else { rest }, motion.REFLOW)
+            for (n, under) in [(0u64, false), (1u64, true)] {
+                let size = if under { z.under } else { z.pt }
+                let tall = ceil(size * (if under { 1.35 } else { 1.3 }))
+                let rows = rows_of(mut v, l, z, under)
+                for r in 0..rows.len() {
+                    v.row_at("r", n * 100 + r, ui.Box { h: pt(tall), w: .Hug }) { v =>
+                        for k in 0..rows[r].len() {
+                            let (ix, wide) = rows[r][k]
+                            let p = l.parts[ix]
+                            if k > 0 && !p.glued { v.spacer("s$k", pt(size * 0.27), pt(1.0)) }
+                            word(mut v, ix, p, wide, tall, font(face_for(p.text, z.face), size), dim, glow, now)
+                        }
+                    }
+                }
+            }
+        } else {
+            let f = font(face_for(l.text, z.face), z.pt)
+            let th = text_h(mut v, l.text, f, z.w)
+            v.text_box("t", l.text, pt(z.w), pt(th), v.style(ui.Style { font: f, color: .Some(glass(line_lit)), hover_color: .Some(glass(max2(line_lit, 0.75))), inherit_hover: true }))
+        }
+        for (key, text, want) in [("ro", l.roman.clone(), z.roman), ("tr", l.meaning.clone(), z.trans)] {
+            if !want || text.len() == 0 { continue }
+            let f = font(face_for(text, MEDIUM), z.small)
+            let th = text_h(mut v, text, f, z.w)
+            v.text_box(key, text, pt(z.w), pt(th), v.style(ui.Style { font: f, color: .Some(glass(line_lit * 0.72)), text_align: if far { .Some(.Right) } else { .None } }))
+        }
+    }
+}
+
+/// A word, lit from its start to where the voice is. The edge of the light is soft: two fainter
+/// copies reach a little further than the full one.
+priv fn word(mut v: ui.View<Msg>, ix: u64, p: Part, w: f32, h: f32, f: ui.Font, dim: f32, glow: f32, now: f64) {
+    let along = if p.len > 0.0 { ((now - p.at) / p.len).to_f32() } else if now >= p.at { 1.2 } else { 0.0 }
+    let base = v.style(ui.Style { font: f, color: .Some(glass(if along >= 1.2 { dim + (1.0 - dim) * glow } else { dim })) })
+    if along <= 0.0 || along >= 1.2 || glow <= 0.0 { v.stack_at("w", ix, ui.Box { w: pt(w), h: pt(h) }) { v => v.text_box("t", p.text, pt(w + 1.0), pt(h), base) }; return }
+    let soft = f.size_pt * 0.32
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack_at("w", ix, ui.Box { w: pt(w), h: pt(h) }) { v =>
+        v.text_box("t", p.text, pt(w + 1.0), pt(h), base)
+        for k in 0..3 {
+            let x = between(along * (w + soft) - soft * k.to_f32() * 0.5, 0.0, w)
+            if x <= 0.0 { continue }
+            let lit = v.style(ui.Style { font: f, color: .Some(ui.Color.from_rgb(0xFFFFFF, (if k == 2 { 1.0f32 } else { 0.38 }) * glow)) })
+            v.stack_at("c", k, ui.Box { w: pt(if x >= w { w + 4.0 } else { x }), h: pt(h), style: clip }) { v => v.text_box("t", p.text, pt(w + 1.0), pt(h), lit) }
+        }
+    }
+}
