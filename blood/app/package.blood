@@ -3,7 +3,7 @@ Package {
     name: "ytm"
     version: "0.1.0"
     entry: "ytm.main"
-    ffi: Ffi { symbols: ["ytmh_*"] }
+    ffi: Ffi { symbols: ["ytmh_*", "blood_linux_stage_layer"] }
     // Pinned past 0.0.23, whose UI package doesn't build on Linux outside its own repository.
     // Go back to `source: .Blood` with the next release.
     deps: [

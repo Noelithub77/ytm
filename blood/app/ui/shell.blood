@@ -1,7 +1,8 @@
 /// The window around the page: sidebar, search, player bar, queue, Now Playing, menus.
 namespace ytm
 
-fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
+fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
+    if w is .Ear { ear_window(mut v, s); return }
     if s.mini {
         let bg = if s.sky[3].is_none() { v.style(ui.Style { bg: .Some(ink(BG)) }) } else { ui.StyleId.none() }
         v.stack("root", ui.Box { w: pt(s.w), h: pt(s.h), style: bg }) { v =>
@@ -44,6 +45,8 @@ fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
         if s.drag is .Some(n) { drag_ghost(mut v, s, n) }
         lift_view(mut v, s)
         if s.rail && !s.now && side < RAIL_W + 60.0 { rail_tip(mut v, s) }
+        ear_tip(mut v, s)
+        ear_view(mut v, s)
         suggest_view(mut v, s)
         if s.menu is .Some(m) { menu_view(mut v, s, m) }
         sheet_view(mut v, s)
@@ -269,14 +272,16 @@ priv fn top_bar(mut v: ui.View<Msg>, s: State, w: f32) {
         if sx > PAD + 124.0 { v.spacer("mid", pt(sx - PAD - 124.0), pt(1.0)) }
         v.row("search", ui.Box { w: pt(fw), h: pt(42.0), align: .Center, gap: 10.0, style: box }) { v =>
             glyph(mut v, "i", I_SEARCH, 18.0, 18.0, ink(DIM))
-            v.stack("f", ui.Box { w: pt(fw - 86.0), h: pt(24.0) }) { v =>
-                v.field("q", "Search songs, albums, artists", s.query, ui.FieldSpec { w: pt(fw - 86.0), h: pt(24.0), style: field }) { move t => .Query { text: move t } }
+            v.stack("f", ui.Box { w: pt(max0(fw - 146.0)), h: pt(24.0) }) { v =>
+                v.field("q", "Search songs, albums, artists", s.query, ui.FieldSpec { w: pt(max0(fw - 146.0)), h: pt(24.0), style: field }) { move t => .Query { text: move t } }
                 v.on_key(.Enter, ui.Mods {}, .Search)
                 v.on_key(.Escape, ui.Mods {}, .Escape)
                 v.on_key(.Down, ui.Mods {}, .SuggestMove { by: 1 })
                 v.on_key(.Up, ui.Mods {}, .SuggestMove { by: -1 })
             }
+            v.space()
             if s.query.len() > 0 { button(mut v, "x", I_X, 30.0, 16.0, ink(DIM), .Query { text: "" }) }
+            ear_button(mut v, s)
         }
         v.space()
         let face = v.style(ui.Style { corners: .Circle, bg: .Some(glass(0.12)), hover_bg: .Some(glass(0.18)) })

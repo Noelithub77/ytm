@@ -60,6 +60,9 @@ pub enum Ask {
     Holding { id: str }
     Credits { id: str }
     Account
+    /// Recognizes the song another app plays, leaving out the first `skip` ms.
+    Listen { skip: u32 }
+    ListenStop
     /// Opens Google's sign-in, or forgets the one there is.
     SignIn
     SignOut
@@ -77,6 +80,8 @@ pub enum News {
     Lyrics { id: str, sources: Vec<Lyrics> }
     Meanings { all: Meanings }
     Skips { id: str, all: Vec<Skip> }
+    /// What recognizing a song came to: "found", "unsure", "none", or "failed" with the reason as its title.
+    Ear { phase: str, title: str, artist: str, track: Track }
     Linked { id: str, list: str, at: u32, tracks: Vec<Track> }
     Film { id: str, url: str, loop_: bool }
     Other { id: str, track: Track, late: i64 }
@@ -115,6 +120,8 @@ enum Want {
     /// The song's panels, for its comments or its Related page.
     Panels { key: str }
     Skips { id: str }
+    Listened { n: u64 }
+    Named { n: u64, title: str, artist: str }
     Linked { id: str, list: str, at: u32 }
     Film { id: str, tall: u64 }
     Other { track: Track }
@@ -185,6 +192,8 @@ struct Worker {
     apple: str = ""
     brainz_busy: bool = false
     signing: bool = false
+    /// Counts tries at recognizing a song, to drop what an earlier one still brings.
+    ear: u64 = 0
     save_as: str = "aac"
     save_words: bool = true
     /// Test runs never write to the account, nor use its login: one renewed from too many
@@ -414,6 +423,14 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         .Other { track } => w.call("next", "\"videoId\":${q(track.id)},\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Other { track })
         .Resolve { url } => w.call("navigation/resolve_url", "\"url\":${q(url)}", false, .Resolve)
         .Elsewhere => { if w.session.signed_in() { w.call("next", "\"watchNextType\":\"WATCH_NEXT_TYPE_GET_QUEUE\",\"queueContextParams\":\"\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Elsewhere) } }
+        .Listen { skip } => {
+            w.ear += 1
+            let id = w.next
+            w.next += 1
+            w.sent.insert(id, Sent { want: .Listened { n: w.ear }, url: "", body: "", signed: false, tries: 9 })
+            Host.listen(id, skip)
+        }
+        .ListenStop => { w.ear += 1; Host.listen_stop() }
         .SignIn => w.sign_in()
         .SignOut => w.sign_out(news)
         .Channels => w.ask_channels()
@@ -636,6 +653,13 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
                 if str_at(g, "actionType") == "skip" && to > from + 0.5 { all.push(Skip { from, to, of: number_at(g, "videoDuration") }) }
             } } } } }
             tell(news, .Skips { id, all })
+        }
+        .Listened { n } => { if n == w.ear { w.heard_song(body, v, news) } }
+        .Named { n, title, artist } => {
+            if n != w.ear { return }
+            let hits = parse_sections(v).tracks
+            for i in 0..min_u(hits.len(), 5) { if heard_as(title, artist, hits[i]) { tell(news, .Ear { phase: "found", title: hits[i].title.clone(), artist: hits[i].artist_line(), track: hits[i].clone() }); return } }
+            tell(news, .Ear { phase: "unsure", title, artist, track: Track {} })
         }
         .Check => w.check_done(body)
         .Login => w.came_back(body, news)

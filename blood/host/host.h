@@ -54,6 +54,12 @@ void ytmh_fetch(uint64_t id, const uint8_t *fields, size_t n);
 int32_t ytmh_remove(const uint8_t *path, size_t n);
 void ytmh_browser_check(uint64_t id); // Better Lyrics' own page in a web view, by the Rust app; its answer comes as a reply
 void ytmh_sign_in(uint64_t id); // the same for the Google sign-in window: "cookie …"
+// Listens to what the computer plays and asks Shazam what it is (listen.c). The reply is
+// Shazam's JSON, "" for no match, "cancelled", or "failed …". `skip_ms`: how much to leave out first.
+void ytmh_listen(uint64_t id, uint32_t skip_ms);
+void ytmh_listen_stop(void);
+uint32_t ytmh_listening(float *bars, size_t n); // 24 bars of what it hears; LISTEN_*
+enum { LISTEN_OFF, LISTEN_WAITS, LISTEN_HEARS, LISTEN_ASKS };
 void ytmh_ask(void); // makes reply_wait return HOST_ASK: the UI has something for the worker
 uint64_t ytmh_reply_take(uint8_t *out, size_t n); // the reply just waited for
 
@@ -121,6 +127,9 @@ uint64_t ytmh_timezone(uint8_t *out, size_t n);
 int32_t ytmh_utc_offset_minutes(void);
 
 // Internal.
+void shazam_spectrum(const float *in, float *out); // 2048 samples to 1025 squared strengths
+uint8_t *shazam_signature(const float *samples, size_t n, size_t *len); // 16 kHz mono
+char *shazam_ask(const float *samples, size_t n, long *status, long *wait_s, int (*cancelled)(void));
 void net_answer(uint64_t id, uint32_t status, uint8_t *data, size_t n); // a reply from elsewhere; takes data
 char *host_dup(const uint8_t *s, size_t n);
 const char *host_data_dir(void);

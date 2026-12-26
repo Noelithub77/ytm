@@ -1,0 +1,58 @@
+/// Finding the song Shazam named. The listening itself is host/listen.c.
+namespace ytm
+
+/// Asks YouTube Music, signed out so it isn't in the account's searches, and in English, as
+/// Shazam's titles are.
+fn Worker.heard_song(mut w: Worker, said: str, v: std.json.Value, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    if said == "cancelled" { return }
+    let (title, artist) = (str_at(v, "track/title"), str_at(v, "track/subtitle"))
+    if title.len() == 0 {
+        let failed = said.starts_with("failed ")
+        tell(news, .Ear { phase: if failed { "failed" } else { "none" }, title: if failed { said[7..said.len()].clone() } else { "" }, artist: "", track: Track {} })
+        return
+    }
+    let hl = w.hl.clone()
+    w.hl = "en"
+    w.call("search", "\"query\":${q("$title $artist")},\"params\":\"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", false, .Named { n: w.ear, title, artist })
+    w.hl = hl
+}
+
+/// The words of each bracketed part of a title that make it another recording: not a guest, a
+/// remaster or a year.
+priv fn marks(title: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = std.text.lower(title)
+    let from = 0u64
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if c == '(' || c == '[' { from = i + 1 }
+        if (c != ')' && c != ']') || from == 0 { continue }
+        let part = plain(low[from..i])
+        from = 0
+        let first = part[0..part.find(" ") ?? part.len()].clone()
+        let guest = false
+        for g in ["feat", "ft", "featuring", "with", "from", "avec", "con", "mit", "com"] { if first == g { guest = true } }
+        if part.len() > 0 && !guest && !part.contains("remaster") && (std.num.parse_u64(part) ?? 0) == 0 { out.push(part) }
+    }
+    out
+}
+
+/// Whether `hit` is what Shazam calls `title` by `artist` ("Calvin Harris feat. Rihanna"): the
+/// song's lead artist has to be in that line, as a guest alone could be on another song.
+fn heard_as(title: str, artist: str, hit: Track) -> bool {
+    let bare = plain(title, true)
+    if hit.clip || bare.len() == 0 || bare != plain(hit.title, true) || hit.artists.len() == 0 { return false }
+    if marks(title) != marks(hit.title) { return false }
+    let lead = plain(hit.artists[0].name)
+    lead.len() > 0 && " ${plain(artist)} ".contains(" $lead ")
+}
+
+test "a recognized song is matched with that recording, by its lead artist" {
+    let by: Vec<Link> = [Link { name: "Calvin Harris" }, Link { name: "Rihanna" }]
+    let hit = Track { title: "We Found Love (feat. Rihanna)", artists: by.clone() }
+    assert heard_as("We Found Love", "Calvin Harris feat. Rihanna", hit)
+    assert !heard_as("We Found Love", "Rihanna", hit)
+    assert !heard_as("We Found Love (Acoustic)", "Calvin Harris", hit)
+    assert !heard_as("We Found Love", "Calvin Harris", Track { title: "We Found Love", artists: by.clone(), clip: true })
+    assert heard_as("Hey Jude (2015 Remaster)", "The Beatles", Track { title: "Hey Jude (Remastered 2015)", artists: [Link { name: "The Beatles" }] })
+}

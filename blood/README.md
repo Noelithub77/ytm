@@ -41,6 +41,10 @@ mpv decodes and plays; everything between (the song's level, equalizer, crossfee
 
 Settings are one table in `app/ui/settings.blood`, with the Rust app's own keys and values. A new row there is enough for the page, its search, saving and the import.
 
+## Recognizing songs
+
+`host/listen.c` records the output's monitor with `parec` (libpulse) and `host/shazam.c` sends Shazam a signature of it, never the sound. Shazam's address is unofficial, so it may stop working. `app/ui/ear.blood` is the card; away from the app it has a window of its own on the overlay layer. `{"cmd":"recognize"}` on the socket starts or stops it, and `YTM_PAREC=PROGRAM` gives a test another source of 16 kHz mono floats.
+
 ## Video
 
 `host/video.c` is a second, silent mpv that decodes on the built-in GPU and hands over whole frames. It follows the sound's clock: small differences are run off by its speed, large ones jumped. `YTM_VIDEO_LOG=1` prints what mpv says.

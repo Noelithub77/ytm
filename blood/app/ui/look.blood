@@ -70,6 +70,7 @@ const I_CHECKS: str = "\u{e1d0}"
 const I_MINUS: str = "\u{e23e}"
 const I_SORT: str = "\u{f10b}"
 const I_DOWNLOAD: str = "\u{e0b2}"
+const I_PHONES: str = "\u{e0f1}"
 const I_SPARK: str = "\u{e412}"
 // Ours, added to the font by icons/make.py.
 const I_LOVED: str = "\u{f101}"

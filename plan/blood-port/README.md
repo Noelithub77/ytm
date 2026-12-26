@@ -8,14 +8,15 @@ Goal: the Rust app's interface and behaviour in Blood, with a faster interface a
 - **[chosen]** SQLite (WAL) on disk with pages in memory on top. Every page shows what was kept and refreshes behind it.
 - Intel GPU by default, as the desktop is set up.
 
-## Not ported yet
+## Not ported
+
+Noel doesn't need these (27 December 2026): the port is complete without them.
 
 | What | Rust code it stands on |
 | --- | --- |
 | Playlist transfer (Spotify and others) | `transfer/`, about 2,500 lines |
 | Casting (Chromecast, AirPlay) | `chromecast.rs`, `airplay/`, about 3,000 |
 | Listen together | `jam.rs`, `ui/jam.rs`, about 1,800 |
-| Recognizing songs | `recognize/`, about 1,050 |
 | Light mode, accent, font and size choices, the 29 other themes | `theme.rs`, `preset.rs`, `assets/themes/` |
 | Uploads, animation speed, NetEase lyrics, a folder for each downloaded list, 256 kbps audio | |
 | Mouse and touch: middle-click autoscroll, A-B repeat, swiping the player bar | `ui/autoscroll.rs`, `ui/ab_loop.rs`, `ui/bar_swipe.rs` |

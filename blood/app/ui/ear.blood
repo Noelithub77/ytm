@@ -1,0 +1,194 @@
+/// "Recognize song": a card like the mini player, while it listens and for a while with what it
+/// found. Over the page while the app is in front; else in a small window of its own above the
+/// others, as the song is most likely playing in another app.
+namespace ytm
+
+/// `phase`: "" is off, "listen", then "found", "unsure" (only what Shazam called it), "none" or "failed".
+struct Ear {
+    phase: str = ""
+    title: str = ""
+    artist: str = ""
+    track: Track = Track {}
+    /// Counts what happened, so an earlier timer doesn't put a later card away.
+    n: u64 = 0
+    /// Our own song, paused to hear past it.
+    paused: str = ""
+    hovered: bool = false
+    /// Play or Add to playlist was pressed: it goes a little later, pointer on it or not.
+    acted: bool = false
+    /// `LISTEN_…` in host.h, what it hears from low to high, and seconds since it began.
+    hears: u32 = 0
+    bars: Vec<f32> = []
+    beat: f32 = 0.0
+    /// The cover, in the card's own window: pictures belong to the window they were put in.
+    image: Option<ui.ImageId> = .None
+}
+
+const EAR_W: f32 = 420.0
+const EAR_H: f32 = 104.0
+const EAR_BARS: u64 = 24
+
+/// Whether the card has a window of its own.
+fn State.ear_apart(s: State) -> bool { s.ear.phase.len() > 0 && (s.hidden || s.mini || !s.focused) }
+
+/// Starts listening, or stops.
+fn State.ear_toggle(mut s: State) {
+    if s.ear.phase == "listen" { s.ear_close(); return }
+    let ours = if s.playing { s.playing_id() } else { "" }
+    if ours.len() > 0 { s.play_pause() }
+    s.ear = Ear { phase: "listen", n: s.ear.n + 1, bars: Vec.filled<f32>(EAR_BARS, 0.0), paused: ours.clone(), image: s.ear.image }
+    // Our own pause fades out first.
+    s.asks.push(.Listen { skip: if ours.len() > 0 { 400 } else { 0 } })
+}
+
+/// Our song again, if it's still paused as it was left.
+priv fn State.ear_resume(mut s: State) -> bool {
+    let ours = s.ear.paused.len() > 0 && s.ear.paused == s.playing_id() && !s.playing
+    s.ear.paused = ""
+    ours
+}
+
+fn State.ear_close(mut s: State) {
+    if s.ear.phase == "listen" { s.asks.push(.ListenStop); if s.ear_resume() { s.play_pause() } }
+    s.ear = Ear { n: s.ear.n + 1, image: s.ear.image }
+}
+
+fn State.ear_over(mut s: State, n: u64, mut c: ui.Cmds<Msg>) {
+    if n != s.ear.n || s.ear.phase == "listen" { return }
+    if s.ear.hovered && !s.ear.acted { c.after(std.time.millis(1000), .EarOver { n }) } else { s.ear_close() }
+}
+
+fn State.ear_act(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.ear.acted = true
+    s.ear.n += 1
+    c.after(std.time.millis(3000), .EarOver { n: s.ear.n })
+}
+
+/// The answer. What it found plays if it paused ours, and else ours plays again. A guess doesn't
+/// play: its card has the name, and the search for it opens as it does for a sure one.
+fn State.ear_heard(mut s: State, phase: str, title: str, artist: str, track: Track, mut c: ui.Cmds<Msg>) {
+    if s.ear.phase != "listen" { return }
+    let ours = s.ear_resume()
+    s.ear.phase = phase.clone()
+    s.ear.title = title.clone()
+    s.ear.artist = artist.clone()
+    s.ear.track = track.clone()
+    s.ear.n += 1
+    c.after(std.time.millis(8000), .EarOver { n: s.ear.n })
+    let find = "search:$title $artist"
+    if phase == "found" || phase == "unsure" { s.query = "$title $artist"; s.go(find) }
+    if !ours { return }
+    if phase == "found" && !(track.explicit && s.on("hide_explicit")) { s.play_list([track.clone()], 0, find) } else { s.play_pause() }
+}
+
+/// The bars as drawn: up at once, falling back slowly.
+fn Ear.hear(mut e: Ear, heard: Vec<f32>) {
+    for i in 0..min_u(e.bars.len(), heard.len()) { let (was, now) = (e.bars[i], heard[i]); e.bars[i] = if now > was { now } else { was - (was - now) * 0.18 } }
+    e.beat += 0.033
+}
+
+// ---- Drawing
+
+priv fn ear_pill(mut v: ui.View<Msg>, key: str, icon: str, label: str, on: bool, move msg: Msg) {
+    let bg = v.style(ui.Style { corners: .Capsule, pad: ui.Insets { left: 6.0, top: 0.0, right: 14.0, bottom: 0.0 }, bg: .Some(if on { ink(TEXT) } else { glass(0.09) }), hover_bg: .Some(if on { glass(1.0) } else { glass(0.15) }) })
+    let c = if on { ink(BG) } else { ink(TEXT) }
+    let text = v.style(ui.Style { font: font(SEMI, 13.0), color: .Some(c) })
+    v.row(key, ui.Box { w: .Hug, h: pt(32.0), align: .Center, style: bg }) { v =>
+        glyph(mut v, "i", icon, 28.0, 14.0, c)
+        v.text("t", label, text)
+    }
+    v.on_click(move msg)
+}
+
+/// What it hears: flat and dim once it's over.
+priv fn ear_meter(mut v: ui.View<Msg>, s: State, w: f32) {
+    let live = s.ear.phase == "listen"
+    let one = (w - 3.0 * (EAR_BARS - 1).to_f32()) / EAR_BARS.to_f32()
+    let st = if live { v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(s.accent), to: ink(0xA99CFF), vertical: true }), radius: 1.5 }) } else { v.style(ui.Style { bg: .Some(glass(0.14)), radius: 1.5 }) }
+    v.row("meter", ui.Box { w: pt(w), h: pt(24.0), align: .End, gap: 3.0 }) { v => for i in 0..EAR_BARS {
+        let level = if live && i < s.ear.bars.len() { s.ear.bars[i] } else { 0.0 }
+        v.row_ix(i, ui.Box { w: pt(one), h: pt(3.0 + 21.0 * level), style: st }) { _v => }
+    } }
+}
+
+/// The cover, or a badge that rings out while it hears something.
+priv fn ear_art(mut v: ui.View<Msg>, s: State, side: f32, apart: bool) {
+    if s.ear.phase == "found" {
+        if !apart { cover(mut v, s, "c", s.ear.track.thumb, side, 7.0); return }
+        if s.ear.image is .Some(id) { let st = v.style(ui.Style { radius: 7.0, fade_enter: true }); v.image_styled("c", ui.Size { w: side, h: side }, id, st); return }
+    }
+    let bed = v.style(ui.Style { bg: .Some(glass(0.08)), radius: 7.0, clip_children: true })
+    let lit = s.ear.phase == "listen" && s.ear.hears >= 2
+    let over = s.ear.phase == "none" || s.ear.phase == "failed"
+    let badge = v.style(ui.Style { corners: .Circle, bg: .Some(if lit { ink(s.accent) } else { glass(0.1) }) })
+    v.stack("c", ui.Box { w: pt(side), h: pt(side), style: bed }) { v =>
+        if lit { for k in 0..2 {
+            let x = s.ear.beat * (if s.ear.hears == 3 { 1.8 } else { 1.1 }) + 0.5 * k.to_f32()
+            let t = x - x.to_u64().to_f32()
+            let d = 40.0 + 28.0 * t
+            let ring = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(ui.Color.from_rgb(s.accent, 0.55 * (1.0 - t))) })
+            v.row_ix(k, ui.Box { w: pt(side), h: pt(side), align: .Center, justify: .Center }) { v => v.rect("r", ui.Box { w: pt(d), h: pt(d), style: ring }) }
+        } }
+        v.row("b", ui.Box { w: pt(side), h: pt(side), align: .Center, justify: .Center }) { v =>
+            v.stack("d", ui.Box { w: pt(40.0), h: pt(40.0), style: badge }) { v => glyph(mut v, "i", if over { I_X } else { I_PHONES }, 40.0, 20.0, if lit { glass(1.0) } else { ink(DIM) }) }
+        }
+    }
+}
+
+priv fn ear_card(mut v: ui.View<Msg>, s: State, style: ui.StyleId, apart: bool) {
+    let e = s.ear
+    let side = EAR_H - 28.0
+    let w = EAR_W - side - 38.0
+    let (title, about) = match e.phase {
+        "listen" => match e.hears { 2 => ("Listening…", "Hearing it, keep it playing"), 3 => ("Identifying…", "Asking Shazam"), _ => ("Waiting for sound…", "Play the song in another app") }
+        "none" => ("No match", "Shazam doesn't know this one")
+        "failed" => ("Couldn't recognize it", e.title.clone())
+        _ => (e.title.clone(), e.artist.clone())
+    }
+    v.stack("ear", ui.Box { w: pt(EAR_W), h: pt(EAR_H), style }) { v =>
+        v.row("in", ui.Box { w: pt(EAR_W), h: pt(EAR_H), gap: 12.0, pad: ui.Insets { left: 14.0, top: 14.0, right: 12.0, bottom: 14.0 } }) { v =>
+            ear_art(mut v, s, side, apart)
+            v.col("r", ui.Box { w: pt(w), h: pt(side) }) { v =>
+                line(mut v, "t", title, SEMI, 14.5, ink(TEXT), if e.hovered { w - 28.0 } else { w })
+                line(mut v, "a", about, REGULAR, 12.5, ink(DIM), w)
+                v.spacer("g", pt(1.0), .Fill)
+                if e.phase != "found" { ear_meter(mut v, s, w); return }
+                if s.playing_id() == e.track.id && s.playing { line(mut v, "p", "Now playing", SEMI, 12.0, ink(s.accent), w); return }
+                v.row("b", ui.Box { w: pt(w), h: pt(32.0), gap: 8.0 }) { v =>
+                    if !(e.track.explicit && s.on("hide_explicit")) { ear_pill(mut v, "play", I_PLAY, "Play", true, .EarPlay) }
+                    ear_pill(mut v, "add", I_ADD, "Add to playlist", false, .EarAdd)
+                }
+            }
+        }
+        if e.hovered { v.row("x", ui.Box { w: pt(EAR_W), h: pt(40.0), justify: .End, pad: ui.Insets { left: 0.0, top: 7.0, right: 7.0, bottom: 0.0 } }) { v => button(mut v, "b", I_X, 28.0, 14.0, ink(DIM), .EarClose) } }
+    }
+    v.on_input { move ev => match ev.kind { .Move => if s.ear.hovered { .Pass } else { .Send(.EarHover { on: true }) }, .Leave => .Send(.EarHover { on: false }), _ => .Pass } }
+}
+
+/// Over the page, at the right above the player bar.
+fn ear_view(mut v: ui.View<Msg>, s: State) {
+    if s.ear.phase.len() == 0 || s.ear_apart() { return }
+    let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(MENU)), radius: 12.0, border_w: 1.0, border: .Some(glass(0.1)), clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.45, fade_enter: true, fade_exit: true, enter_dy: 8.0 })
+    v.col("ear_at", ui.Box { w: pt(s.w), h: pt(s.h), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: BAR_H + 14.0 } }) { v => ear_card(mut v, s, card, false) }
+}
+
+/// The card's own window.
+fn ear_window(mut v: ui.View<Msg>, s: State) {
+    let card = v.style(ui.Style { bg: .Some(ink(MENU)), border_w: 1.0, border: .Some(glass(0.1)) })
+    ear_card(mut v, s, card, true)
+}
+
+/// The search box's button, and its name under the pointer.
+fn ear_button(mut v: ui.View<Msg>, s: State) { button(mut v, "ear", I_PHONES, 30.0, 16.0, if s.ear.phase == "listen" { ink(s.accent) } else { ink(DIM) }, .Ear) }
+fn ear_tip(mut v: ui.View<Msg>, s: State) {
+    let id = ui.key("root").child("app").child("body").child("main").child("top").child("search").child("ear")
+    let show = v.spring("ear_tip", if v.hover_within(id) { 1.0 } else { 0.0 }, motion.SWIFT)
+    if show < 0.02 { return }
+    let (x, fw) = search_place(s, max0(s.w - s.side_w - s.queue_w))
+    let chip = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ink(MENU)), radius: 9.0, border_w: 1.0, border: .Some(glass(0.08)), opacity: show, pad: ui.Insets.xy(12.0, 0.0), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+    let text = v.style(ui.Style { overlay: true, font: font(REGULAR, 14.0), color: .Some(ink(TEXT)), opacity: show })
+    let mid = s.side_w + x + fw - 29.0
+    v.col("ear_tip", ui.Box { w: pt(240.0 + mid), h: pt(TOP_H + 36.0), align: .Center, pad: ui.Insets { left: max0(mid - 240.0), top: TOP_H - 6.0 + 4.0 * show, right: 0.0, bottom: 0.0 } }) { v =>
+        v.row("c", ui.Box { w: .Hug, h: pt(32.0), align: .Center, style: chip }) { v => v.text("t", if s.ear.phase == "listen" { "Stop listening" } else { "Recognize song" }, text) }
+    }
+}

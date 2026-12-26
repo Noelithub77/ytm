@@ -92,6 +92,7 @@ fn palette(s: State) -> Vec<Entry> {
         entry(mut all, I_MIC, "Lyrics", "", "Actions", .LyricsShow)
     }
     entry(mut all, I_QUEUE, if s.queue_open { "Hide queue" } else { "Show queue" }, "Q", "Actions", .QueueOpen)
+    entry(mut all, I_PHONES, if s.ear.phase == "listen" { "Stop recognizing" } else { "Recognize song" }, "Experimental", "Actions", .Ear)
     entry(mut all, I_ADD, "New playlist", "", "Actions", .NewList { tracks: [] })
     entry(mut all, I_REFRESH, "Refresh this page", "F5", "Actions", .Refresh)
     entry(mut all, I_EXPAND, "Full screen", "", "Actions", .Fullscreen)

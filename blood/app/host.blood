@@ -26,6 +26,20 @@ struct PlayerState {
     slept: u32 = 0
 }
 
+/// wlr-layer-shell's numbers: the overlay layer, at the bottom right, never with the keyboard.
+@repr(C) @derive(Copy)
+struct Overlay {
+    layer: u32 = 3
+    anchors: u32 = 10
+    top: i32 = 0
+    right: i32 = 16
+    bottom: i32 = 16
+    left: i32 = 0
+    zone: i32 = 0
+    keyboard: u32 = 0
+    output: u32 = 0xFFFFFFFF
+}
+
 /// Every call is safe from any thread; `reply_*` belong to the worker and `image_*` to the UI.
 shareable extern service Host {
     fn start() -> i32 = "ytmh_start"
@@ -47,6 +61,11 @@ shareable extern service Host {
     fn remove(path: [u8]) -> i32 = "ytmh_remove"
     fn browser_check(id: u64) = "ytmh_browser_check"
     fn sign_in(id: u64) = "ytmh_sign_in"
+    fn listen(id: u64, skip_ms: u32) = "ytmh_listen"
+    fn listen_stop() = "ytmh_listen_stop"
+    fn listening(mut bars: [f32]) -> u32 = "ytmh_listening"
+    /// The toolkit's own, which its window list has no way to: where the next overlay window goes.
+    fn place_overlay(at: [Overlay]) = "blood_linux_stage_layer"
     fn ask() = "ytmh_ask"
     fn reply_wait(mut out: HostEvent) -> i32 = "ytmh_reply_wait"
     fn reply_take(mut out: [u8]) -> u64 = "ytmh_reply_take"

@@ -21,7 +21,7 @@ static char song[256], icon[512];
 static int playing, shown;
 static uint32_t revision = 1;
 
-enum { ROOT, SONG, PLAY, NEXT, PREV, RULE, SHOW, QUIT, ITEMS };
+enum { ROOT, SONG, PLAY, NEXT, PREV, HEAR, RULE, SHOW, QUIT, ITEMS };
 
 typedef struct { char label[256]; int enabled, rule; } Entry;
 static Entry entry(int id) {
@@ -33,6 +33,7 @@ static Entry entry(int id) {
         case PLAY: s = playing ? "Pause" : "Play"; e.enabled = !!*song; break;
         case NEXT: s = "Next"; e.enabled = !!*song; break;
         case PREV: s = "Previous"; e.enabled = !!*song; break;
+        case HEAR: s = "Recognize song"; break;
         case RULE: e.rule = 1; break;
         case SHOW: s = shown ? "Hide" : "Show"; break;
         case QUIT: s = "Quit"; break;
@@ -45,7 +46,7 @@ static Entry entry(int id) {
 }
 
 static void press(int id) {
-    static const char *const to[ITEMS] = { [PLAY] = "toggle", [NEXT] = "next", [PREV] = "prev", [SHOW] = "window", [QUIT] = "quit" };
+    static const char *const to[ITEMS] = { [PLAY] = "toggle", [NEXT] = "next", [PREV] = "prev", [HEAR] = "recognize", [SHOW] = "window", [QUIT] = "quit" };
     char line[64];
     if (id <= 0 || id >= ITEMS || !to[id]) return;
     snprintf(line, sizeof line, "{\"cmd\":\"%s\"}", to[id]);

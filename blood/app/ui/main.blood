@@ -2,7 +2,7 @@
 namespace ytm
 
 @derive(Copy, Eq, Show)
-enum Win { Main }
+enum Win { Main, Ear }
 
 priv const TITLE: str = "ytm"
 
@@ -14,7 +14,9 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
     sh.on_change { w => .Window { w: w.w, h: w.h, scale: w.scale, focused: w.focused } }
     if s.on("close_to_tray") { sh.on_close(.Hide) }
     sh.fd(fd, .Wake)
+    if s.ear.phase == "listen" { sh.every("ear", std.time.millis(33), .EarTick) }
     if s.playing || s.fading > 0 { sh.every("tick", std.time.millis(if s.now && s.on("visualizer") { 16 } else { 33 }), .Tick) }
+    if s.ear_apart() { sh.window_with(.Ear, "ytm recognize", ui.app.WindowSpec { kind: .OverlayHud { size: ui.app.Size.new(EAR_W, EAR_H) }, capacity: 256 }) }
 }
 
 /// What the loop keeps to itself: pictures on their way, and what was last sent out.
@@ -54,6 +56,8 @@ struct Loop {
     film: str = ""
     /// The background has the video's colours.
     lit: bool = false
+    /// The song whose cover the recognizing card's window asked for.
+    ear_of: str = ""
     /// The cover the background was last made from.
     sky: str = ""
 }
@@ -75,6 +79,7 @@ fn wanted(s: State) -> Vec<(str, u32)> {
     if s.sheet.kind == "add" { for c in s.lists_to_add() { out.push((c.thumb.clone(), px(s, 36.0))) } }
     if s.sheet.tracks.len() > 0 { out.push((s.sheet.tracks[0].thumb.clone(), px(s, 72.0))) }
     if s.account.id.len() > 0 { out.push((s.account.id.clone(), px(s, 36.0))) }
+    if s.ear.phase == "found" { out.push((s.ear.track.thumb.clone(), px(s, EAR_H - 28.0))) }
     if s.now && s.aside == "next" {
         let from = s.at + (max0(s.aside_y - s.aside_glide.left) / s.queue_row()).to_u64()
         for i in from..min_u(from + 16, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
@@ -168,6 +173,25 @@ priv fn Loop.make_room(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>
     }
 }
 
+/// What it hears, and the cover for the card's own window.
+priv fn Loop.ears(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost } {
+    let apart = s.ear_apart() && r.is_open(.Ear)
+    if !apart { s.ear.image = .None; l.ear_of = "" }
+    else if s.ear.phase == "found" && s.ear.track.thumb.len() > 0 && l.ear_of != s.ear.track.id {
+        l.ear_of = s.ear.track.id.clone()
+        l.names.insert(l.next_image, "ear")
+        Host.image(l.next_image, sized(s.ear.track.thumb, 400), px(s, 76.0))
+        l.next_image += 1
+    }
+    if s.ear.phase == "listen" {
+        let b = Vec.filled<f32>(EAR_BARS, 0.0)
+        s.ear.hears = Host.listening(mut b)
+        s.ear.hear(b)
+        if !apart { r.invalidate(.Main) }
+    }
+    if apart { r.invalidate(.Ear) }
+}
+
 /// Puts the pictures that have arrived on the GPU.
 priv fn Loop.arrivals(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost } {
     let ev = HostEvent {}
@@ -177,6 +201,10 @@ priv fn Loop.arrivals(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>)
         let _ = Host.image_take(mut b)
         let name = l.names.remove(ev.id) ?? ""
         if name == "sky" { if ev.color != 0 { s.accent = ev.color; s.fading = 50; fresh = true }; continue }
+        if name == "ear" {
+            if ev.w > 0 && r.is_open(.Ear) { r.with_window(.Ear) { mut w => let id = w.upload_image(b, ev.w.to_u64(), ev.h.to_u64()); if !id.is_none() { s.ear.image = .Some(id) } } }
+            continue
+        }
         if s.pics.lookup(name) is .Some(p0) {
             if ev.w == 0 { continue }
             let p = p0.clone()
@@ -340,6 +368,7 @@ fn command(mut s: State, line: str) -> Msg {
         "repeat" => .Repeat
         "seek" => .SeekTo { to: num ?? 0.0 }
         "seek_by" => .SeekBy { by: num ?? 0.0 }
+        "recognize" => .Ear
         "quit" => .Quit
         "window" => .Show { on: s.hidden }
         "mini" => .Mini
@@ -370,6 +399,7 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
     }
     if fresh { r.invalidate(.Main) }
     l.sounds(mut s)
+    l.ears(mut s, mut r)
     s.aside_needs()
     l.films(mut s, mut r)
     l.sings(mut s, mut r)
@@ -466,6 +496,8 @@ fn fonts(mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost, std.sys.En
 /// `open:ADDRESS`, or a command's name.
 priv fn Loop.act(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, script: Vec<str>, fd: i32) needs { Host, ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
     for step in script[1..script.len()] {
+        // No desktop gives this window the focus.
+        s.focused = true
         let arg = key_id(step)
         let n = std.num.parse_u64(arg) ?? 0
         let until = std.sys.Clock.now()
@@ -562,6 +594,7 @@ pub fn ytm.main() {
             let offscreen = script.len() > 0 && script[0] == "--script"
             let r = if offscreen { ui.app.Runner.open_headless<Win, Msg>(.Scale1x) } else { ui.app.Runner.open<Win, Msg>() }
             fonts(mut r)
+            Host.place_overlay([Overlay {}])
             let s = load_state()
             if offscreen { s.w = (std.num.parse_u64(std.os.env("YTM_W") ?? "") ?? 1280).to_f32(); s.h = (std.num.parse_u64(std.os.env("YTM_H") ?? "") ?? 800).to_f32() }
             // `ytm ADDRESS` opens on it.

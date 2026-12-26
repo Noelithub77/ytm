@@ -248,6 +248,8 @@ struct State {
     /// The account's name and photo.
     account: Link = Link {}
 
+    ear: Ear = Ear {}
+
     asks: Vec<Ask> = []
     sound: Vec<Sound> = []
     save: bool = false
@@ -396,6 +398,14 @@ enum Msg {
     Quit
     Fullscreen
     Heard { news: News }
+    /// Starts recognizing the song another app plays, or stops.
+    Ear
+    EarTick
+    EarHover { on: bool }
+    EarPlay
+    EarAdd
+    EarClose
+    EarOver { n: u64 }
     Nothing
 }
 
