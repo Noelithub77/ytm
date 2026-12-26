@@ -1,0 +1,209 @@
+/// What moves in Now playing: music videos, the song and video versions of each other, and the
+/// clips Apple Music has for some albums' covers.
+namespace ytm
+
+/// `MUSIC_VIDEO_TYPE_…` anywhere at `path`: "OMV" for an official music video, "ATV" for a song.
+fn clip_kind(v: std.json.Value, path: str) -> str {
+    let k = str_at(v, "$path/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+    if k.starts_with("MUSIC_VIDEO_TYPE_") { k[17..k.len()].clone() } else { "" }
+}
+fn moves(kind: str) -> bool { kind == "OMV" || kind == "UGC" || kind == "OFFICIAL_SOURCE_MUSIC" }
+
+/// The picture's address in a player's answer: the sharpest up to `tall`, in the format hardware
+/// decodes everywhere.
+fn pick_picture(v: std.json.Value, tall: u64) -> str {
+    let (best, out): (u64, str) = (0, "")
+    each(v, "streamingData/adaptiveFormats") { f =>
+        let h = if at(f, "height") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+        let w = if at(f, "width") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+        // Upright videos go by their short side.
+        let side = if w > 0 && w < h { w } else { h }
+        if side == 0 || !str_at(f, "mimeType").contains("avc1") || str_at(f, "url").len() == 0 { return }
+        // Nothing small enough: the smallest there is.
+        if best == 0 || (side <= tall && (side >= best || best > tall)) || (side > tall && best > tall && side < best) { best = side; out = str_at(f, "url") }
+    }
+    out
+}
+
+// ---- Whether two songs are the same one
+
+/// Lowercase words only, with everything bracketed left out when `bare`.
+fn plain(s: str, bare: bool = false) -> str {
+    let low = std.text.lower(s)
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    let deep: u32 = 0
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if c == '(' || c == '[' { deep += 1 }
+        let word = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128
+        if word && !(bare && deep > 0) { if gap && out.len() > 0 { out.push_byte(' ') }; gap = false; out.push_byte(c) } else { gap = true }
+        if (c == ')' || c == ']') && deep > 0 { deep -= 1 }
+    }
+    out.to_str() ?? ""
+}
+
+/// Another recording of the song says so with one of these.
+priv const OTHER: [str; 18] = ["live", "remix", "acoustic", "cover", "karaoke", "instrumental", "slowed", "reverb", "sped", "nightcore", "unplugged", "reprise", "mashup", "demo", "lofi", "lo fi", "8d", "extended"]
+priv const NOISE: [str; 12] = ["official music video", "official video", "official lyric video", "official audio", "full video song", "full video", "video song", "lyric video", "lyrical video", "music video", "lyrical", "official"]
+
+/// A title without what a video's title has round the song's: "Artist - ", "| Label", "Official Video".
+priv fn song_title(t: Track) -> str {
+    let title = t.title.clone()
+    let bar = title.find("|") ?? title.len()
+    title = title[0..bar].clone()
+    let dash = title.find(" - ") ?? title.len()
+    // Only an artist's name in front goes: "Song - Live" keeps its end.
+    if dash < title.len() { for a in t.artists { if plain(a.name).len() > 0 && plain(title[0..dash]).contains(plain(a.name)) { title = title[dash + 3..title.len()].clone(); break } } }
+    let bare = " ${plain(title, true)} "
+    for w in NOISE { bare = bare.replace(" $w ", " ") }
+    bare.trim().clone()
+}
+
+/// Whether `hit` is `t` in its other version. A wrong one is worse than none.
+fn same_song(t: Track, hit: Track) -> bool {
+    let (a, b) = (song_title(t), song_title(hit))
+    if a.len() == 0 || a != b { return false }
+    let (one, two) = (" ${plain(t.title)} ", " ${plain(hit.title)} ")
+    for w in OTHER { if one.contains(" $w ") != two.contains(" $w ") { return false } }
+    let known = false
+    for x in t.artists { for y in hit.artists { if plain(x.name).len() > 0 && plain(x.name) == plain(y.name) { known = true } } }
+    if !known || t.secs == 0 || hit.secs == 0 { return false }
+    // A video has intros and skits, or is cut down from its song.
+    let (v, s) = if t.clip { (t.secs, hit.secs) } else { (hit.secs, t.secs) }
+    let room = if v / 5 > 30 { v / 5 } else { 30 }
+    s + room >= v && s <= v * 2
+}
+
+test "a song is matched with its own video, not another recording" {
+    let by: Vec<Link> = [Link { name: "Arijit Singh" }]
+    let song = Track { title: "Tum Hi Ho", artists: by.clone(), secs: 260 }
+    assert same_song(song, Track { title: "Arijit Singh - Tum Hi Ho (Official Video) | T-Series", artists: by.clone(), secs: 290, clip: true })
+    assert !same_song(song, Track { title: "Tum Hi Ho (Live)", artists: by.clone(), secs: 262, clip: true })
+    assert !same_song(song, Track { title: "Tum Hi Ho", artists: [Link { name: "Someone" }], secs: 260, clip: true })
+    assert !same_song(song, Track { title: "Tum Hi Ho", artists: by.clone(), secs: 900, clip: true })
+}
+
+/// Its other version from YouTube's own pair, which Premium queues come with, and how much
+/// later the same moment is in it (ms).
+fn paired(v: std.json.Value, id: str) -> Option<(Track, i64)> {
+    let out: Option<(Track, i64)> = .None
+    each(v, "contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer/contents") { i =>
+        if str_at(i, "playlistPanelVideoWrapperRenderer/primaryRenderer/playlistPanelVideoRenderer/videoId") != id { return }
+        each(i, "playlistPanelVideoWrapperRenderer/counterpart") { c =>
+            let .Some(t) = panel_item(c, "counterpartRenderer/playlistPanelVideoRenderer") else { return }
+            let there = std.num.parse_i64(str_at(c, "segmentMap/segment/0/counterpartVideoStartTimeMilliseconds")) ?? 0
+            let here = std.num.parse_i64(str_at(c, "segmentMap/segment/0/primaryVideoStartTimeMilliseconds")) ?? 0
+            if out is .None { out = .Some((t, there - here)) }
+        }
+    }
+    out
+}
+
+fn Worker.other_paired(mut w: Worker, track: Track, v: std.json.Value, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    if paired(v, track.id) is .Some((t, late)) { tell(news, .Other { id: track.id.clone(), track: t, late }); return }
+    if track.artists.len() == 0 { return }
+    // Searched signed out, so it isn't in the account's searches: songs, or videos.
+    let text = "${if track.clip { song_title(track) } else { track.title.clone() }} ${track.artists[0].name}"
+    w.call("search", "\"query\":${q(text)},\"params\":\"${if track.clip { "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D" } else { "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D" }}\"", false, .OtherFound { track: track.clone() })
+}
+fn other_found(track: Track, v: std.json.Value) -> Option<Track> {
+    let hits = parse_sections(v).tracks
+    for i in 0..min_u(hits.len(), 5) { if hits[i].clip != track.clip && same_song(track, hits[i]) { return .Some(hits[i].clone()) } }
+    .None
+}
+
+// ---- Covers that move: Apple Music has short clips for some albums
+
+priv const APPLE: str = "https://amp-api.music.apple.com/v1/catalog/us"
+/// A clip is looked for again after a month, and a miss after three days.
+@derive(Eq, std.Json)
+struct Clip { url: str = "", at: u64 = 0 }
+
+/// An album's name without its edition.
+priv fn bare_album(name: str) -> str {
+    let words: Vec<str> = [w.clone() for w in plain(name).split(" ")]
+    let edition: [str; 20] = ["deluxe", "edition", "expanded", "remastered", "remaster", "version", "bonus", "track", "tracks", "special", "anniversary", "super", "explicit", "clean", "complete", "reissue", "box", "set", "single", "ep"]
+    let end = words.len()
+    while end > 1 {
+        let last = false
+        for e in edition { if words[end - 1] == e { last = true } }
+        if !last { break }
+        end -= 1
+    }
+    joined_by([words[i].clone() for i in 0..end], " ")
+}
+fn motion_url(v: std.json.Value, from: str) -> str {
+    for k in ["motionDetailSquare", "motionSquareVideo1x1"] { for f in ["video", "videoUrl", "hlsUrl", "url"] { let u = str_at(v, "$from/$k/$f"); if u.starts_with("https://") { return u } } }
+    ""
+}
+
+fn Worker.clip(mut w: Worker, track: Track, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    if track.album.name.len() == 0 || track.artists.len() == 0 { return }
+    let known = std.json.decode<Clip>(stored("clip:${track.id}")) ?? Clip {}
+    if known.at == 0 { if at(std.json.Value.parse(rust_file("animated_covers2.json")) ?? .Null, track.id) is .Some(x) { known = Clip { url: str_at(x, "clip"), at: number_at(x, "at").to_u64() } } }
+    if known.at > 0 && now_s() - known.at < (if known.url.len() > 0 { 30 } else { 3 }) * 86400 { if known.url.len() > 0 { tell(news, .Film { id: track.id.clone(), url: known.url.clone(), loop_: true }) }; return }
+    if w.apple.len() == 0 { w.apple_try(track, .ApplePage { track: track.clone() }, "https://music.apple.com/us/browse"); return }
+    w.apple_search(track)
+}
+priv fn Worker.apple_try(mut w: Worker, track: Track, move want: Want, url: str) needs { Host, std.sys.Clock } {
+    let _ = track
+    w.send(Sent { want: move want, url: url.clone(), body: "", head: "User-Agent: $CHROME\nOrigin: https://music.apple.com\nReferer: https://music.apple.com/\n${if w.apple.len() > 0 && url.starts_with(APPLE) { "Authorization: Bearer ${w.apple}\n" } else { "" }}", signed: false, tries: 1 })
+}
+priv fn Worker.apple_search(mut w: Worker, track: Track) needs { Host, std.sys.Clock } {
+    let title = plain(track.title, true)
+    let words = "${track.artists[0].name} $title${if title.contains(plain(track.album.name)) { "" } else { " ${track.album.name}" }}"
+    w.apple_try(track, .AppleSongs { track: track.clone() }, "$APPLE/search?term=${url_part(words)}&types=songs&limit=10&extend=editorialVideo&include=albums")
+}
+/// The web player's page names its script, which has the token it sends.
+fn Worker.apple_page(mut w: Worker, track: Track, body: str) needs { Host, std.sys.Clock } {
+    let from = body.find("/assets/index") ?? body.len()
+    if from == body.len() { return }
+    let end = body.find_from(".js", from) ?? from
+    if end > from && end - from < 80 { w.apple_try(track, .AppleScript { track: track.clone() }, "https://music.apple.com${body[from..end]}.js") }
+}
+fn Worker.apple_script(mut w: Worker, track: Track, body: str) needs { Host, std.sys.Clock } {
+    let from: u64 = 0
+    loop {
+        let i = body.find_from("eyJ", from) ?? body.len()
+        if i == body.len() { return }
+        let (to, dots): (u64, u32) = (i, 0)
+        while to < body.len() { let c = body.byte(to); if c == '.' { dots += 1 } else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { break }; to += 1 }
+        if dots == 2 && to - i > 60 { w.apple = body[i..to].clone(); w.apple_search(track); return }
+        from = to
+    }
+}
+priv fn is_digits(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; s.len() > 0 }
+fn Worker.apple_songs(mut w: Worker, track: Track, v: std.json.Value, ok: bool, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    // The token ran out: another next time.
+    if !ok { w.apple = ""; return }
+    let (url, album): (str, str) = ("", "")
+    let ours = bare_album(track.album.name)
+    each(v, "results/songs/data") { x =>
+        if url.len() > 0 || album.len() > 0 { return }
+        let name = str_at(x, "attributes/name")
+        if plain(name, true) != plain(track.title, true) { return }
+        // The song's own album, or a single's song on its album.
+        let single = plain(track.album.name) == plain(track.title) && plain(name) == plain(track.title)
+        if bare_album(str_at(x, "attributes/albumName")) != ours && !single { return }
+        let by = " ${plain(str_at(x, "attributes/artistName"))} "
+        if !by.contains(" ${plain(track.artists[0].name)} ") { return }
+        url = motion_url(x, "attributes/editorialVideo")
+        album = str_at(x, "relationships/albums/data/0/id")
+        // Mostly it's only in the song's own address: "…/album/NAME/ID?i=SONG".
+        if album.len() == 0 {
+            let page = str_at(x, "attributes/url")
+            let end = page.find("?") ?? page.len()
+            let from: u64 = 0
+            for i in 0..end { if page.byte(i) == '/' { from = i + 1 } }
+            if page.contains("/album/") && is_digits(page[from..end]) { album = page[from..end].clone() }
+        }
+    }
+    if url.len() == 0 && album.len() > 0 { w.apple_try(track, .AppleAlbum { track: track.clone() }, "$APPLE/albums/$album?extend=editorialVideo"); return }
+    w.apple_found(track, url, news)
+}
+fn Worker.apple_found(mut w: Worker, track: Track, url: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let _ = w.next
+    let _ = Host.store_put("clip:${track.id}", std.json.encode(Clip { url: url.clone(), at: now_s() }))
+    if url.len() > 0 { tell(news, .Film { id: track.id.clone(), url: url.clone(), loop_: true }) }
+}

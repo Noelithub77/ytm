@@ -28,6 +28,10 @@ pub enum Ask {
     BrainzConnect { token: str }
     Brainz
     Heard { listen: Listen, done: bool }
+    /// What moves for a song: its video's pictures, or its cover's clip. Or its other version.
+    Film { track: Track, tall: u64 }
+    Clip { track: Track }
+    Other { track: Track }
     /// Parts of a video that aren't music, from SponsorBlock.
     Skips { id: str }
     /// A song's comments: the first page, or the one `token` leads to.
@@ -69,6 +73,8 @@ pub enum News {
     Meanings { all: Meanings }
     Skips { id: str, all: Vec<Skip> }
     Linked { id: str, list: str, at: u32, tracks: Vec<Track> }
+    Film { id: str, url: str, loop_: bool }
+    Other { id: str, track: Track, late: i64 }
     GoTo { key: str }
     Channels { all: Vec<Link>, on: str }
     Switched { page: str }
@@ -104,6 +110,13 @@ enum Want {
     Panels { key: str }
     Skips { id: str }
     Linked { id: str, list: str, at: u32 }
+    Film { id: str, tall: u64 }
+    Other { track: Track }
+    OtherFound { track: Track }
+    ApplePage { track: Track }
+    AppleScript { track: Track }
+    AppleSongs { track: Track }
+    AppleAlbum { track: Track }
     Resolve
     Channels
     BrainzCheck { token: str }
@@ -158,6 +171,8 @@ struct Worker {
     shelf: Files
     save_to: str = ""
     brainz_token: str = ""
+    /// What Apple Music's web player signs its requests with.
+    apple: str = ""
     brainz_busy: bool = false
     save_as: str = "aac"
     save_words: bool = true
@@ -199,7 +214,7 @@ priv fn Worker.context(w: Worker, signed: bool) -> str {
 fn Worker.send(mut w: Worker, move s: Sent) needs { Host, std.sys.Clock } {
     let head: str = "User-Agent: $CHROME\nOrigin: $MUSIC\nX-Origin: $MUSIC\nReferer: $MUSIC\nX-YouTube-Client-Name: 67\nX-YouTube-Client-Version: ${w.version}\n"
     if s.body.len() > 0 { head.push("Content-Type: application/json\n") }
-    if s.want is .Stream { .. } || s.want is .Save { .. } {
+    if s.want is .Stream { .. } || s.want is .Save { .. } || s.want is .Film { .. } {
         head = "User-Agent: $SAFARI\nX-YouTube-Client-Name: 101\nX-YouTube-Client-Version: 1.02\nX-Goog-Visitor-Id: ${w.visitor}\nOrigin: $TUBE\nContent-Type: application/json\n"
     } else if s.head.len() > 0 {
         head = s.head.clone()
@@ -375,6 +390,9 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         .DropFile { id } => w.drop_file(id, news)
         .Files => { w.files(); w.tell_files(news) }
         .Link { id, list, at } => w.call("next", "\"videoId\":${q(id)},\"playlistId\":${q(if list.len() > 0 { list } else { "RDAMVM$id" })},\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Linked { id, list, at })
+        .Film { track, tall } => w.ask_player(track.id, .Film { id: track.id.clone(), tall })
+        .Clip { track } => w.clip(track, news)
+        .Other { track } => w.call("next", "\"videoId\":${q(track.id)},\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Other { track })
         .Resolve { url } => w.call("navigation/resolve_url", "\"url\":${q(url)}", false, .Resolve)
         .Channels => w.ask_channels()
         .Channel { page } => w.switch_channel(page, news)
@@ -559,6 +577,13 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             let tracks = parse_queue(v).tracks
             if tracks.len() == 0 { tell(news, .Failed { key: "", why: "That link didn't open" }) } else { tell(news, .Linked { id, list, at, tracks }) }
         }
+        .Film { id, tall } => { let url = pick_picture(v, tall); if url.len() > 0 { tell(news, .Film { id, url, loop_: false }) } }
+        .Other { track } => { if ok { w.other_paired(track, v, news) } }
+        .OtherFound { track } => { if other_found(track, v) is .Some(t) { tell(news, .Other { id: track.id.clone(), track: t, late: 0 }) } }
+        .ApplePage { track } => { if ok { w.apple_page(track, body) } }
+        .AppleScript { track } => { if ok { w.apple_script(track, body) } }
+        .AppleSongs { track } => w.apple_songs(track, v, ok, news)
+        .AppleAlbum { track } => w.apple_found(track, motion_url(v, "data/0/attributes/editorialVideo"), news)
         .Resolve => {
             let key = page_of(str_at(v, "endpoint/browseEndpoint/browseId"))
             if key.len() > 0 { tell(news, .GoTo { key }) } else { tell(news, .Failed { key: "", why: "That link didn't open" }) }

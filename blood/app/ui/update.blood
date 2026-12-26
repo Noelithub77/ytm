@@ -346,6 +346,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .Unsave { id } => { s.menu = .None; s.asks.push(.DropFile { id }); s.say("Download removed", mut c) }
         .Follow { text } => s.follow_link(link_in(text), mut c)
         .Paste => s.paste = true
+        .Twin => s.swap_twin()
         .Channel { page } => { s.menu = .None; if page != s.channel { s.asks.push(.Channel { page }) } }
         .BrainzText { text } => { s.brainz_text = text; s.brainz_why = "" }
         .BrainzDo => {
@@ -539,6 +540,13 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             // Where the link says to start, played from like a place that was left.
             if at > 0 { s.points = [p.clone() for p in s.points if p.name != id]; s.points.push(Link { name: id.clone(), id: "$at" }) }
             if list.len() == 0 { s.play_list(tracks, ix, id) } else { s.play_list(tracks, ix, "playlist:$list") }
+        }
+        .Film { id, url, loop_ } => s.reel = Reel { id, url, loop_ }
+        .Other { id, track, late } => {
+            if id != s.playing_id() { return false }
+            s.twin = Twin { of: id, track, late }
+            // Music videos aren't shown but their songs are wanted: goes over at the start.
+            if s.on("play_songs") && !s.on("show_video") && s.position() < 4.0 { if s.song() is .Some(t) { if t.clip { s.swap_twin() } } }
         }
         .GoTo { key } => s.go(key)
         .Channels { all, on } => { s.channels = all; s.channel = on }

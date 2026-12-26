@@ -49,9 +49,11 @@ priv fn unescape(s: view str) -> str {
 
 priv fn link(v: std.json.Value) -> Link { Link { name: str_at(v, "name"), id: str_at(v, "id") } }
 
+priv fn truth(v: std.json.Value, key: str) -> bool { if at(v, key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
 /// A song as the Rust app saves it.
 fn rust_track(v: std.json.Value) -> Track {
-    let t = Track { id: str_at(v, "id"), title: str_at(v, "title") }
+    let t = Track { id: str_at(v, "id"), title: str_at(v, "title"), clip: truth(v, "music_video"), film: truth(v, "music_video") || truth(v, "video") }
     each(v, "artists") { a => t.artists.push(link(a)) }
     if at(v, "album") is .Some(a) { t.album = link(a) }
     if at(v, "duration") is .Some(d) { t.secs = (d.as_u64() ?? 0).to_u32() }

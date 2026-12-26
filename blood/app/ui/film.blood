@@ -1,0 +1,102 @@
+/// What moves in Now playing: the song's video in place of its cover, or the cover itself.
+namespace ytm
+
+/// `of` is the song it's for; `image` holds its newest frame, `w` by `h` pixels.
+struct Film { of: str = "", clip: bool = false, image: Option<ui.ImageId> = .None, w: u32 = 0, h: u32 = 0, ready: bool = false }
+
+/// Pictures the worker found, for the loop to start.
+struct Reel { id: str = "", url: str = "", loop_: bool = false }
+
+/// The other version of the song `of`: its video, or a video's song, and how much later the
+/// same moment is in it.
+@derive(Eq)
+struct Twin { of: str = "", track: Track = Track {}, late: i64 = 0 }
+
+/// The song's pictures move, rather than its cover.
+fn State.filmed(s: State) -> bool { if s.song() is .Some(t) { t.film && s.on("show_video") } else { false } }
+/// The film to draw, once there's a frame of it.
+fn State.film_shown(s: State) -> bool { s.film.ready && s.film.of == s.playing_id() && s.film.image is .Some(_) }
+
+/// Starts and stops the pictures with Now playing, and takes in each new frame.
+fn Loop.films(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost } {
+    let t = s.song() ?? Track {}
+    let open = s.now && !s.hidden && t.id.len() > 0
+    let want: str = if !open { "" } else if s.filmed() { "video:${t.id}:${s.setting("video_quality")}" } else if s.on("animated_covers") { "clip:${t.id}" } else { "" }
+    if want != l.film {
+        l.film = want.clone()
+        if s.film.of.len() > 0 || s.film.ready { Host.video("", 0, 0); s.film.ready = false; s.film.of = ""; s.dirty = true }
+        if want.starts_with("video:") { s.asks.push(.Film { track: t.clone(), tall: std.num.parse_u64(s.setting("video_quality")) ?? 720 }) }
+        else if want.len() > 0 { s.asks.push(.Clip { track: t.clone() }) }
+    }
+    if open && s.twin_for != t.id { s.twin_for = t.id.clone(); if s.twin.of != t.id { s.twin = Twin {}; if s.on("show_video") || s.on("play_songs") { s.asks.push(.Other { track: t.clone() }) } } }
+    if s.reel.id.len() > 0 { let x = s.reel.id.clone(); let u = s.reel.url.clone(); let on = s.reel.loop_; s.reel = Reel {}; s.film_in(x, u, on) }
+    if s.film.of.len() == 0 { return }
+    let playing = s.playing && s.player.loading == 0
+    Host.video_clock(s.position(), if playing { 1 } else { 0 }, if s.on("tempo") { s.num("speed") } else { 1.0 })
+    let size = Host.video_size()
+    if size == 0 { return }
+    let (w, h) = ((size >> 32).to_u32(), (size & 0xFFFFFFFF).to_u32())
+    let b = Vec.filled<u8>((w * h * 4).to_u64(), 0)
+    if Host.video_take(mut b) == 0 { return }
+    r.with_window(.Main) { mut win =>
+        s.film.image = .Some(if s.film.image is .Some(old) { win.replace_image(old, b, w.to_u64(), h.to_u64()) } else { win.upload_image(b, w.to_u64(), h.to_u64()) })
+    }
+    s.film.w = w
+    s.film.h = h
+    s.film.ready = true
+    r.invalidate(.Main)
+}
+
+fn State.film_in(mut s: State, id: str, url: str, loop_: bool) needs { Host } {
+    if id != s.playing_id() || !s.now || loop_ == s.filmed() { return }
+    s.film.of = id.clone()
+    s.film.clip = loop_
+    s.film.ready = false
+    Host.video(url, if loop_ { 1 } else { 0 }, if loop_ { 800 } else { (std.num.parse_u64(s.setting("video_quality")) ?? 720).to_u32() })
+}
+
+/// Goes on in the song's other version from the same moment.
+fn State.swap_twin(mut s: State) {
+    if s.twin.of != s.playing_id() || s.twin.of.len() == 0 { return }
+    let now = s.song() ?? Track {}
+    let to = s.twin.track.clone()
+    let at = s.position() + s.twin.late.to_f64() / 1000.0
+    s.twin = Twin { of: to.id.clone(), track: now, late: -s.twin.late }
+    s.twin_for = to.id.clone()
+    s.queue[s.at] = to
+    s.save = true
+    s.start()
+    if at > 1.0 { s.start_at = at }
+}
+
+/// Song or Video, when it has both.
+fn twin_switch(mut v: ui.View<Msg>, s: State) {
+    if s.twin.of != s.playing_id() || s.twin.of.len() == 0 { return }
+    let film = if s.song() is .Some(t) { t.film } else { false }
+    let bed = v.style(ui.Style { corners: .Capsule, bg: .Some(glass(0.09)), pad: ui.Insets.all(3.0) })
+    v.row("twin", ui.Box { w: pt(150.0), h: pt(36.0), align: .Center, style: bed }) { v =>
+        for (name, on) in [("Song", !film), ("Video", film)] {
+            let st = v.style(ui.Style { corners: .Capsule, bg: if on { .Some(ink(TEXT)) } else { .None }, hover_bg: .Some(if on { ink(TEXT) } else { glass(0.1) }) })
+            let text = v.style(ui.Style { font: font(SEMI, 13.0), color: .Some(if on { ink(BG) } else { ink(DIM) }) })
+            v.row(name, ui.Box { w: pt(72.0), h: pt(30.0), align: .Center, justify: .Center, style: st }) { v => v.text("t", name, text) }
+            v.on_click(if on { .Nothing } else { .Twin })
+        }
+    }
+}
+
+/// The cover, which widens into the video once that's there. `side`: the cover's; `room` and
+/// `tall`: the most a video gets.
+fn art_view(mut v: ui.View<Msg>, s: State, t: Track, side: f32, room: f32, tall: f32) {
+    let there = s.film_shown()
+    let shape = if there && !s.film.clip && s.film.h > 0 { s.film.w.to_f32() / s.film.h.to_f32() } else { 1.0 }
+    let (fw, fh) = if there && !s.film.clip { if room / shape <= tall { (room, room / shape) } else { (tall * shape, tall) } } else { (side, side) }
+    let w = v.spring("aw", fw, motion.REFLOW)
+    let h = v.spring("ah", fh, motion.REFLOW)
+    // The cover breathes in a little while the song is paused.
+    let k = v.spring("breath", if s.playing || (there && !s.film.clip) { 1.0 } else { 0.94 }, motion.DRIFT)
+    let big = v.style(ui.Style { scale: k, radius: 12.0, shadow_blur: 60.0, shadow_dy: 20.0, shadow_alpha: 0.55, bg: if there && !s.film.clip { .Some(ui.Color.from_rgb(0, 1.0)) } else { .None }, clip_children: true })
+    v.stack("art", ui.Box { w: pt(w), h: pt(h), style: big }) { v =>
+        if !there || s.film.clip { cover(mut v, s, "c:${t.id}", large(t.thumb), side, 12.0) }
+        if there { if s.film.image is .Some(id) { v.image_styled("film", ui.Size { w, h }, id, v.style(ui.Style { radius: 12.0, fade_enter: true })) } }
+    }
+}

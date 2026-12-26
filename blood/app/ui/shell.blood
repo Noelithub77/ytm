@@ -243,6 +243,8 @@ priv fn top_bar(mut v: ui.View<Msg>, s: State, w: f32) {
         let box = v.style(ui.Style { bg: .Some(glass(0.09)), hover_bg: .Some(glass(0.12)), corners: .Capsule, pad: ui.Insets.xy(14.0, 0.0) })
         let field = v.style(ui.Style { font: font(face_for(s.query, REGULAR), 15.0), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
         let fw = between(w - 240.0, 120.0, 560.0)
+        // In the middle of the bar, or as near as the buttons beside it leave.
+        if s.on("centered_search_bar") { v.spacer("mid", pt(between((w - fw) * 0.5 - PAD - 124.0, 0.0, max0(w - fw - PAD - EDGE - 172.0))), pt(1.0)) }
         v.row("search", ui.Box { w: pt(fw), h: pt(42.0), align: .Center, gap: 10.0, style: box }) { v =>
             glyph(mut v, "i", I_SEARCH, 18.0, 18.0, ink(DIM))
             v.stack("f", ui.Box { w: pt(fw - 86.0), h: pt(24.0) }) { v =>
@@ -440,10 +442,7 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
                 v.row("in", ui.Box { w: pt(s.w), h: pt(h) }) { v =>
                     v.col("left", ui.Box { w: pt(left), h: pt(h), align: .Center, justify: .Center, gap: 22.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { v =>
                         if s.song() is .Some(t) {
-                            // The cover breathes in a little while the song is paused.
-                            let k = v.spring("breath", if s.playing { 1.0 } else { 0.94 }, motion.DRIFT)
-                            let big = v.style(ui.Style { scale: k, radius: 12.0, shadow_blur: 60.0, shadow_dy: 20.0, shadow_alpha: 0.55 })
-                            v.stack("art", ui.Box { w: pt(side), h: pt(side), style: big }) { v => cover(mut v, s, "c:${t.id}", large(t.thumb), side, 12.0) }
+                            art_view(mut v, s, t, side, left - 72.0, h - 220.0)
                             v.row("names", ui.Box { w: pt(side), align: .Center }) { v =>
                                 v.col("n", ui.Box { w: pt(side - 44.0), gap: 4.0 }) { v =>
                                     line(mut v, "t", t.title, HEAVY, 28.0, ink(TEXT), side - 52.0)
@@ -457,6 +456,8 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
                 }
                 v.row("tools", ui.Box { w: pt(s.w), h: pt(72.0), justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { v =>
                     button(mut v, "down", I_DOWN, 40.0, 22.0, ink(TEXT), .Now { open: false })
+                    v.spacer("tg", pt(14.0), pt(1.0))
+                    twin_switch(mut v, s)
                     v.spacer("mid", .Fill, pt(1.0))
                     if s.aside == "lyrics" && s.sources.len() > 0 { pill(mut v, "words", if s.lyrics.source.len() > 0 { source_name(s.lyrics.source) } else { "Lyrics" }, false, .MenuAt { menu: Menu { x: s.w - (if s.on("comments") { 740.0 } else { 620.0 }), y: 58.0, kind: "words" } }); v.spacer("g", pt(10.0), pt(1.0)) }
                     if s.w > 820.0 { aside_chips(mut v, s); v.spacer("cg", pt(12.0), pt(1.0)) }

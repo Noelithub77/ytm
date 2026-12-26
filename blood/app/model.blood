@@ -14,6 +14,9 @@ pub struct Track {
     thumb: str = ""
     plays: str = ""
     explicit: bool = false
+    /// An official music video, and anything with moving pictures.
+    clip: bool = false
+    film: bool = false
     /// The row's own id in its playlist, which removing it takes.
     set_id: str = ""
     /// Charts: "up", "down" or "same".

@@ -310,4 +310,4 @@ fn Worker.meant(mut w: Worker, move m: Meanings, step: str, ok: bool, v: std.jso
     if ok { let _ = Host.store_put("mean:${m.id}:${m.source}:${m.to}", std.json.encode(m)) }
     tell(news, .Meanings { all: m })
 }
-priv fn joined_by(all: Vec<str>, by: str) -> str { let out: str = ""; for i in 0..all.len() { if i > 0 { out.push(by) }; out.push(all[i]) }; out }
+fn joined_by(all: Vec<str>, by: str) -> str { let out: str = ""; for i in 0..all.len() { if i > 0 { out.push(by) }; out.push(all[i]) }; out }

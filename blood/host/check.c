@@ -12,7 +12,6 @@
 #include <unistd.h>
 #include <fcntl.h>
 
-extern char **environ;
 
 static void *run(void *arg) {
     uint64_t id = (uint64_t)(uintptr_t)arg;
@@ -31,7 +30,7 @@ static void *run(void *arg) {
     posix_spawn_file_actions_adddup2(&acts, out[1], 1);
     posix_spawn_file_actions_addopen(&acts, 2, "/dev/null", O_WRONLY, 0);
     pid_t pid = 0;
-    int rc = posix_spawn(&pid, bin, &acts, NULL, argv, environ);
+    int rc = posix_spawn(&pid, bin, &acts, NULL, argv, host_env());
     posix_spawn_file_actions_destroy(&acts);
     close(out[1]);
     if (!rc) {

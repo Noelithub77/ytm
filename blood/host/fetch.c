@@ -13,7 +13,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern char **environ;
 #define PIECE (8l << 20)
 
 typedef struct { uint64_t id; char *all; } Job;
@@ -63,7 +62,7 @@ static int tool(char *const argv[]) {
     posix_spawn_file_actions_init(&a);
     posix_spawn_file_actions_addopen(&a, 0, "/dev/null", O_RDONLY, 0);
     pid_t pid;
-    int rc = posix_spawnp(&pid, argv[0], &a, NULL, argv, environ), st = 1;
+    int rc = posix_spawnp(&pid, argv[0], &a, NULL, argv, host_env()), st = 1;
     posix_spawn_file_actions_destroy(&a);
     if (!rc) while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     return !rc && WIFEXITED(st) && !WEXITSTATUS(st);

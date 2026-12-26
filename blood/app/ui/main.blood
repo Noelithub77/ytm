@@ -45,6 +45,7 @@ struct Loop {
     awake: u32 = 0
     told: u64 = 0
     tray: str = ""
+    film: str = ""
     /// The cover the background was last made from.
     sky: str = ""
 }
@@ -333,6 +334,7 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
     if fresh { r.invalidate(.Main) }
     l.sounds(mut s)
     s.aside_needs()
+    l.films(mut s, mut r)
     l.sings(mut s, mut r)
     l.glides(mut s, mut r)
     l.slides(mut s, mut r)

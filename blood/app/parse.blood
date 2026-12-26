@@ -102,6 +102,10 @@ fn list_item(r: std.json.Value) -> Option<Track> {
     if id.len() == 0 { id = str_at(r, "flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId") }
     if title.len() == 0 || id.len() == 0 { return .None }
     let t = Track { id, title, set_id: str_at(r, "playlistItemData/playlistSetVideoId"), thumb: thumb(r, "thumbnail/musicThumbnailRenderer"), explicit: explicit(r, "badges") }
+    let how = clip_kind(r, "overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint")
+    if how.len() == 0 { how = clip_kind(r, "flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint") }
+    t.clip = how == "OMV"
+    t.film = moves(how)
     for c in 1..count_at(r, "flexColumns") {
         // The second column leads with the artists, up to a dot.
         let in_artists = c == 1
@@ -182,7 +186,7 @@ fn two_row(r: std.json.Value) -> Option<Card> {
     let list = str_at(r, "navigationEndpoint/watchPlaylistEndpoint/playlistId")
     if video.len() > 0 {
         c.id = video.clone()
-        c.track = Track { id: video, title, artists: artist_links(r, "subtitle"), thumb: c.thumb.clone(), explicit: explicit(r, "subtitleBadges") }
+        c.track = Track { id: video, title, artists: artist_links(r, "subtitle"), thumb: c.thumb.clone(), explicit: explicit(r, "subtitleBadges"), clip: clip_kind(r, "navigationEndpoint") == "OMV", film: moves(clip_kind(r, "navigationEndpoint")) }
     } else if list.len() > 0 {
         c.kind = .Playlist
         c.id = list
@@ -395,19 +399,25 @@ fn holding(v: std.json.Value, mut out: Vec<str>, mut any: bool) {
     else if v is .Object { values, .. } { for i in 0..values.len() { holding(values[i], mut out, mut any) } }
 }
 
+/// A song of a queue, at `r`.
+fn panel_item(i: std.json.Value, r: str) -> Option<Track> {
+    let id = str_at(i, "$r/videoId")
+    let title = runs_at(i, "$r/title")
+    if id.len() == 0 || title.len() == 0 { return .None }
+    let kind = clip_kind(i, "$r/navigationEndpoint")
+    let t = Track { id, title, artists: artist_links(i, "$r/longBylineText"), thumb: thumb(i, r), secs: parse_clock(runs_at(i, "$r/lengthText")) ?? 0, explicit: explicit(i, "$r/badges"), clip: kind == "OMV", film: moves(kind) }
+    if t.artists.len() == 0 { t.artists.push(Link { name: str_at(i, "$r/longBylineText/runs/0/text") }) }
+    each(i, "$r/longBylineText/runs") { run => if page_type(run) == "MUSIC_PAGE_TYPE_ALBUM" { t.album = Link { name: str_at(run, "text"), id: browse_id(run) } } }
+    .Some(t)
+}
+
 /// A radio or a list's own queue.
 fn parse_queue(v: std.json.Value) -> Page {
     let p = Page {}
     let panel: str = if has(v, "continuationContents") { "continuationContents/playlistPanelContinuation" } else { "contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer" }
     each(v, "$panel/contents") { i =>
         let r: str = if has(i, "playlistPanelVideoWrapperRenderer") { "playlistPanelVideoWrapperRenderer/primaryRenderer/playlistPanelVideoRenderer" } else { "playlistPanelVideoRenderer" }
-        let id = str_at(i, "$r/videoId")
-        let title = runs_at(i, "$r/title")
-        if id.len() == 0 || title.len() == 0 { return }
-        let t = Track { id, title, artists: artist_links(i, "$r/longBylineText"), thumb: thumb(i, r), secs: parse_clock(runs_at(i, "$r/lengthText")) ?? 0, explicit: explicit(i, "$r/badges") }
-        if t.artists.len() == 0 { t.artists.push(Link { name: str_at(i, "$r/longBylineText/runs/0/text") }) }
-        each(i, "$r/longBylineText/runs") { run => if page_type(run) == "MUSIC_PAGE_TYPE_ALBUM" { t.album = Link { name: str_at(run, "text"), id: browse_id(run) } } }
-        p.tracks.push(t)
+        if panel_item(i, r) is .Some(t) { p.tracks.push(t) }
     }
     if at(v, panel) is .Some(x) { p.more = next_token(x) }
     p

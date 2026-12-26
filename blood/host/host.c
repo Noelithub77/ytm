@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
+extern char **environ;
 static int wake = -1;
 
 char *host_dup(const uint8_t *s, size_t n) {
@@ -36,7 +37,42 @@ const char *host_data_dir(void) {
     return dir;
 }
 
+// The built-in GPU's node, "" without one.
+const char *host_gpu(void) {
+    static char node[96];
+    for (int i = 128; !*node && i < 136; i++) {
+        char vendor[16] = "";
+        snprintf(node, sizeof node, "/sys/class/drm/renderD%d/device/vendor", i);
+        FILE *f = fopen(node, "r");
+        *node = 0;
+        if (!f) continue;
+        if (fgets(vendor, sizeof vendor, f) && (!strncmp(vendor, "0x8086", 6) || !strncmp(vendor, "0x1002", 6))) snprintf(node, sizeof node, "/dev/dri/renderD%d", i);
+        fclose(f);
+    }
+    return node;
+}
+
+#define HIDE "VK_LOADER_DRIVERS_DISABLE"
+#define EGL "__EGL_VENDOR_LIBRARY_FILENAMES"
+#define MESA "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+// What programs started from here get: the environment without this app's own choice of GPU.
+static int chosen;
+char **host_env(void) {
+    static char *out[1024];
+    size_t n = 0;
+    for (char **e = environ; *e && n < 1023; e++) if (!chosen || (strncmp(*e, HIDE "=", sizeof HIDE) && strncmp(*e, EGL "=", sizeof EGL))) out[n++] = *e;
+    out[n] = NULL;
+    return out;
+}
+
 int32_t ytmh_start(void) {
+    // Drawing and video stay on the built-in GPU: a separate NVIDIA one would be woken, and
+    // kept from sleeping. `VK_DRIVER_FILES` (noel-nvidia-run) still chooses it.
+    if (*host_gpu() && !getenv("VK_DRIVER_FILES")) {
+        chosen = 1;
+        setenv(HIDE, "*nvidia*", 0);
+        if (!getenv(EGL) && !access(MESA, R_OK)) setenv(EGL, MESA, 0);
+    }
     host_data_dir();
     wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (wake < 0) return -1;
@@ -51,6 +87,7 @@ void ytmh_stop(void) {
     desktop_stop();
     tray_stop();
     chores_stop();
+    video_stop();
     player_stop();
     net_stop();
     image_stop();

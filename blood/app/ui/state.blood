@@ -136,6 +136,10 @@ struct State {
     hidden: bool = false
     /// The clipboard is to be read, and a link in it opened.
     paste: bool = false
+    film: Film = Film {}
+    reel: Reel = Reel {}
+    twin: Twin = Twin {}
+    twin_for: str = ""
     heard: u64 = 0
     heard_done: bool = false
     aside_glide: Glide = Glide {}
@@ -341,6 +345,7 @@ enum Msg {
     /// Opens a link pasted or handed to the app.
     Follow { text: str }
     Paste
+    Twin
     Channel { page: str }
     BrainzText { text: str }
     BrainzDo

@@ -93,6 +93,15 @@ int32_t ytmh_secret_save(uint32_t which, const uint8_t *s, size_t n); // waits
 int32_t ytmh_command_next(uint8_t *out, size_t n);
 void ytmh_publish(uint32_t which, const uint8_t *line, size_t n); // 0 state, 1 lyrics
 void ytmh_media(const uint8_t *fields, size_t n, uint32_t playing, double position, double duration, double volume);
+// Moving pictures, silent: `loop` for a cover's clip, else in time with the clock it's told.
+// `size` is the new frame's width << 32 | height, or 0; `take` copies it out as RGBA.
+void ytmh_video(const uint8_t *url, size_t n, uint32_t loop, uint32_t height);
+void ytmh_video_clock(double position, uint32_t playing, double speed);
+uint64_t ytmh_video_size(void);
+int32_t ytmh_video_take(uint8_t *out, size_t n);
+void video_stop(void);
+const char *host_gpu(void); // its /dev/dri node, or ""
+char **host_env(void);      // for programs started from here
 void ytmh_tray(uint32_t on, uint32_t playing, uint32_t shown, const uint8_t *song, size_t n);
 void tray_stop(void);
 int32_t ytmh_owns_desktop(void); // this app, not the Rust one, has the socket and media keys

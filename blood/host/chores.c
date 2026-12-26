@@ -17,7 +17,6 @@
 #include <time.h>
 #include <unistd.h>
 
-extern char **environ;
 
 #define DISCORD_APP "1521756469433991299"
 #define RETRY 15
@@ -221,7 +220,7 @@ void ytmh_awake(uint32_t level) {
 void ytmh_open(const uint8_t *url, size_t n) {
     char *u = host_dup(url, n), *argv[] = { "xdg-open", u, NULL };
     pid_t pid;
-    if (!strncmp(u, "https://", 8) && !getenv("YTM_NO_DESKTOP") && !posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, environ)) waitpid(pid, NULL, WNOHANG);
+    if (!strncmp(u, "https://", 8) && !getenv("YTM_NO_DESKTOP") && !posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, host_env())) waitpid(pid, NULL, WNOHANG);
     free(u);
 }
 
