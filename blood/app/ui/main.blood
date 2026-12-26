@@ -59,6 +59,12 @@ fn wanted(s: State) -> Vec<(str, u32)> {
     if s.sheet.kind == "add" { for c in s.lists_to_add() { out.push((c.thumb.clone(), small)) } }
     if s.sheet.tracks.len() > 0 { out.push((s.sheet.tracks[0].thumb.clone(), px(s, 72.0))) }
     if s.account.id.len() > 0 { out.push((s.account.id.clone(), small)) }
+    if s.now && s.aside == "next" {
+        let from = s.at + (max0(s.aside_y - s.aside_glide.left) / QUEUE_ROW).to_u64()
+        for i in from..min_u(from + 16, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
+    }
+    if s.now && s.aside == "related" { if s.pages.get_view("related:${s.playing_id()}") is .Some(p) { for sh in p.shelves { for t in sh.tracks { out.push((t.thumb.clone(), small)) }; for c in sh.cards { out.push((c.thumb.clone(), px(s, 170.0))) } } } }
+    if s.now && s.aside == "talk" { for i in 0..min_u(s.talk.list.len(), 60) { out.push((s.talk.list[i].photo.clone(), px(s, 28.0))) } }
     if s.queue_open {
         let from = (max0(s.queue_y - s.queue_glide.left) / QUEUE_ROW).to_u64()
         for i in from.saturating_sub(6)..min_u(from + (s.h / QUEUE_ROW).to_u64() + 8, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
@@ -160,7 +166,7 @@ priv fn Loop.arrivals(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>)
 /// evenly, so motion follows their average length and makes up the difference slowly.
 priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
     let pull = s.lift_pull()
-    if !s.glide.moving() && !s.queue_glide.moving() && !s.lyrics_glide.moving() && !s.side_glide.moving() && pull == 0.0 { l.at = 0; return }
+    if !s.glide.moving() && !s.queue_glide.moving() && !s.lyrics_glide.moving() && !s.aside_glide.moving() && !s.side_glide.moving() && pull == 0.0 { l.at = 0; return }
     let now = std.sys.Clock.now()
     let took = if l.at == 0 { l.pace } else { between((now - l.at).to_f32() / 1000000000.0, 0.001, 0.05) }
     l.at = now
@@ -173,6 +179,7 @@ priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) n
     if next != to { s.scroll.insert(s.page.clone(), next) }
     s.queue_y = s.queue_glide.step(s.queue_y, 0.0, dt)
     s.lyrics_y = s.lyrics_glide.step(s.lyrics_y, -20000.0, dt)
+    s.aside_y = s.aside_glide.step(s.aside_y, 0.0, dt)
     s.side_y = s.side_glide.step(s.side_y, 0.0, dt)
     if pull != 0.0 { s.pull(pull * dt) }
     // The pictures coming into view.
@@ -315,6 +322,7 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
     }
     if fresh { r.invalidate(.Main) }
     l.sounds(mut s)
+    s.aside_needs()
     l.sings(mut s, mut r)
     l.glides(mut s, mut r)
     l.slides(mut s, mut r)

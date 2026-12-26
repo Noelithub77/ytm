@@ -342,7 +342,7 @@ priv fn player_bar(mut v: ui.View<Msg>, s: State) {
                 if third > 300.0 { volume(mut v, s); v.spacer("g2", pt(12.0), pt(1.0)) }
                 if s.on("tempo") { toggle(mut v, s, "tempo", I_SPEED, 40.0, 18.0, s.num("speed") != 1.0 || s.num("transpose") != 0.0 || s.num("reverb") > 0.0, .Sheet { kind: "tempo" }) }
                 if s.sleep.len() > 0 { toggle(mut v, s, "sleep", I_MOON, 40.0, 17.0, true, .MenuAt { menu: Menu { x: s.w - 300.0, y: s.h - BAR_H, kind: "sleep" } }) }
-                toggle(mut v, s, "mic", I_MIC, 40.0, 18.0, s.now && s.show_lyrics, .LyricsShow)
+                toggle(mut v, s, "mic", I_MIC, 40.0, 18.0, s.now && s.aside == "lyrics", .LyricsShow)
                 toggle(mut v, s, "queue", I_QUEUE, 40.0, 18.0, s.queue_open, .QueueOpen)
                 toggle(mut v, s, "up", if s.now { I_DOWN } else { I_UP }, 40.0, 18.0, s.now, .Now { open: !s.now })
             }
@@ -428,7 +428,7 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
     let clip = v.style(ui.Style { clip_children: true })
     let bg = if s.sky[4].is_none() { v.style(ui.Style { bg: .Some(ink(BG)) }) } else { ui.StyleId.none() }
     let y = round_to((1.0 - open) * h, s.scale)
-    let words = s.show_lyrics && s.w > 820.0
+    let words = s.aside != "art" && s.w > 820.0
     let side = between(if words { s.w * 0.36 } else { h - 260.0 }, 160.0, max2(h - 220.0, 160.0))
     let left = if words { s.w * 0.5 } else { s.w }
     v.stack("np", ui.Box { w: pt(s.w), h: pt(h), style: clip }) { v =>
@@ -452,18 +452,19 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
                             }
                         }
                     }
-                    if words { lyrics_view(mut v, s, s.w - left - 60.0, h) }
+                    if words { if s.aside == "lyrics" { v.col("ly", ui.Box { w: pt(s.w - left - 60.0), h: pt(h), pad: ui.Insets { left: 0.0, top: 72.0, right: 0.0, bottom: 0.0 } }) { v => lyrics_view(mut v, s, s.w - left - 60.0, h - 72.0) } } else { aside_view(mut v, s, s.w - left - 60.0, h) } }
                 }
                 v.row("tools", ui.Box { w: pt(s.w), h: pt(72.0), justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { v =>
                     button(mut v, "down", I_DOWN, 40.0, 22.0, ink(TEXT), .Now { open: false })
                     v.spacer("mid", .Fill, pt(1.0))
-                    if words && s.sources.len() > 0 { pill(mut v, "words", if s.lyrics.source.len() > 0 { source_name(s.lyrics.source) } else { "Lyrics" }, false, .MenuAt { menu: Menu { x: s.w - 340.0, y: 58.0, kind: "words" } }); v.spacer("g", pt(10.0), pt(1.0)) }
+                    if s.aside == "lyrics" && s.sources.len() > 0 { pill(mut v, "words", if s.lyrics.source.len() > 0 { source_name(s.lyrics.source) } else { "Lyrics" }, false, .MenuAt { menu: Menu { x: s.w - (if s.on("comments") { 740.0 } else { 620.0 }), y: 58.0, kind: "words" } }); v.spacer("g", pt(10.0), pt(1.0)) }
+                    if s.w > 820.0 { aside_chips(mut v, s); v.spacer("cg", pt(12.0), pt(1.0)) }
                     if s.song() is .Some(t) { button(mut v, "more", I_MORE, 36.0, 18.0, ink(TEXT), .MenuAt { menu: track_menu(t, s.w - 300.0, 58.0) }) }
                 }
             }
         }
     }
-    v.on_input { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(.LyricsScroll { dy, t: e.time_ns }), _ => .Pass } }
+    v.on_input { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(if s.aside == "lyrics" { .LyricsScroll { dy, t: e.time_ns } } else { .AsideScroll { dy, t: e.time_ns } }), _ => .Pass } }
 }
 
 /// Bars along the bottom, one for each band of what's heard.

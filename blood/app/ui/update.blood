@@ -330,7 +330,24 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .Now { open } => { if !open || s.queue.len() > 0 { s.now = open; s.lyrics_home() } }
         .QueueOpen => { s.queue_open = !s.queue_open; s.sliding = ""; s.save = true }
         .Rail => { s.rail = !s.rail; s.sliding = ""; s.save = true }
-        .LyricsShow => { s.show_lyrics = !s.show_lyrics }
+        .LyricsShow => { if s.queue.len() > 0 { if s.now { s.show_aside("lyrics") } else { s.now = true; s.aside = "lyrics"; s.lyrics_home() } } }
+        .Aside { to } => s.show_aside(to)
+        .AsideScroll { dy, t } => { s.aside_y = s.aside_glide.scroll(s.aside_y, 0.0, 200000.0, dy, t.to_f64() / 1000000000.0) }
+        .RelatedOpen { shelf, ix } => {
+            let .Some(p) = s.pages.get_view("related:${s.playing_id()}") else { return }
+            if shelf >= p.shelves.len() { return }
+            if ix < p.shelves[shelf].tracks.len() { let t = p.shelves[shelf].tracks[ix].clone(); s.play_list([t], 0, "") }
+            else if ix < p.shelves[shelf].cards.len() { let card = p.shelves[shelf].cards[ix].clone(); if !(card.kind is .Song) { s.now = false }; s.open_card(card) }
+        }
+        .Answers { ix } => s.answers(ix)
+        .TalkOrder { new } => {
+            let token = if new { s.talk.newest.clone() } else { s.talk.top.clone() }
+            if s.talk.by_new != new && token.len() > 0 { s.talk.by_new = new; s.aside_y = 0.0; s.aside_glide = Glide {}; s.more_talk(token, 0) }
+        }
+        .TalkText { answer, text } => { if answer { s.talk.answer = text } else { s.talk.draft = text } }
+        .TalkSend { answer } => s.send_remark(answer)
+        .TalkAnswer { id } => { s.talk.answering = if s.talk.answering == id { "" } else { id }; s.talk.answer = "" }
+        .TalkLike { ix } => s.like_remark(ix)
         .LyricsFrom { source } => {
             s.menu = .None
             let list = sources_with(s.sources, source_order(s.setting("lyric_providers")))
@@ -474,6 +491,8 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             s.pick_lyrics()
         }
         .Meanings { all } => s.meanings_in(all)
+        .Remarks { id, token, page, ok, off } => s.remarks_in(id, token, page, ok, off)
+        .RemarkSent { id, what, page, ok } => s.remark_sent(id, what, page, ok)
         .Played => { s.asks.push(.Open { key: "history", force: true }) }
         .Failed { key, why } => {
             if key.len() == 0 { s.say(why, mut c) } else { s.failed.insert(key, why) }

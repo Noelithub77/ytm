@@ -27,6 +27,7 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Playback", key: "crossfade_skips", name: "Crossfade when skipping", needs: "crossfade" }
         Setting { tab: "Playback", key: "skip_silence", name: "Skip silence at the end", about: "Goes on once a song has been quiet for a few seconds" }
         Setting { tab: "Playback", key: "resume_on_open", name: "Resume when the app opens", about: "Plays the last song on from where it stopped" }
+        Setting { tab: "Playback", key: "comments", name: "Comments", about: "A song's YouTube comments, in Now playing" }
         Setting { tab: "Sound", key: "normalize", name: "Volume normalization", about: "Songs play at the same level", kind: .Choice { options: [("off", "Off"), ("normal", "Normal"), ("quiet", "Quiet")] }, first: "normal" }
         Setting { tab: "Sound", key: "log_volume", name: "Logarithmic volume", about: "The slider follows how ears hear loudness", first: "1" }
         Setting { tab: "Sound", key: "pause_fade", name: "Fade when pausing", first: "1" }

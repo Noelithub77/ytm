@@ -1,0 +1,292 @@
+/// What Now playing has beside the cover besides the lyrics: what's next, what's related, and
+/// the song's comments.
+namespace ytm
+
+const ASIDES: [(str, str); 4] = [("next", "Up next"), ("lyrics", "Lyrics"), ("related", "Related"), ("talk", "Comments")]
+
+/// The comments on show. `list` is flat: a comment's answers follow it.
+struct Talk {
+    id: str = ""
+    /// "loading", "ready", "off" or "failed".
+    state: str = "loading"
+    count: str = ""
+    top: str = ""
+    newest: str = ""
+    by_new: bool = false
+    write: str = ""
+    list: Vec<Remark> = []
+    /// Answers put away again, by their comment.
+    away: Map<str, Vec<Remark>>
+    /// Pages on their way, by token.
+    asked: Vec<str> = []
+    draft: str = ""
+    answering: str = ""
+    answer: str = ""
+    sending: bool = false
+}
+
+/// What the panel now showing needs, asked for only once it shows.
+fn State.aside_needs(mut s: State) {
+    let id = s.playing_id()
+    if !s.now || id.len() == 0 { return }
+    if s.aside == "related" && s.pages.get_view("related:$id").is_none() && s.related_asked != id { s.related_asked = id.clone(); s.asks.push(.Open { key: "related:$id", force: false }) }
+    if s.aside == "talk" && s.talk.id != id { s.talk = Talk { id: id.clone(), away: Map.new<str, Vec<Remark>>() }; s.aside_y = 0.0; s.aside_glide = Glide {}; s.asks.push(.Talk { id, token: "", depth: 0 }) }
+}
+
+fn State.show_aside(mut s: State, to: str) {
+    s.aside = if s.aside == to { "art" } else { to.clone() }
+    s.aside_y = 0.0
+    s.aside_glide = Glide {}
+    s.lyrics_home()
+    s.save = true
+}
+
+fn State.remarks_in(mut s: State, id: str, token: str, page: Remarks, ok: bool, off: bool) {
+    if s.talk.id != id { return }
+    s.talk.asked = [t.clone() for t in s.talk.asked if t != token]
+    if token.len() == 0 || token == s.talk.top || token == s.talk.newest {
+        s.talk.state = if off { "off" } else if !ok { "failed" } else { "ready" }
+        if !ok { return }
+        s.talk.count = page.count.clone()
+        if page.top.len() > 0 { s.talk.top = page.top.clone(); s.talk.newest = page.newest.clone() }
+        s.talk.write = page.write.clone()
+        s.talk.list = page.list.clone()
+        s.talk.away = Map.new<str, Vec<Remark>>()
+        return
+    }
+    if !ok { return }
+    // The page goes where its "Show more" was.
+    let out: Vec<Remark> = []
+    for r in s.talk.list { if r.label.len() > 0 && r.more == token { for x in page.list { out.push(x.clone()) } } else { out.push(r.clone()) } }
+    s.talk.list = out
+}
+
+/// Opens a comment's answers below it, or puts them away.
+fn State.answers(mut s: State, ix: u64) {
+    if ix >= s.talk.list.len() { return }
+    let r = s.talk.list[ix].clone()
+    if r.label.len() > 0 { s.more_talk(r.more, r.depth); return }
+    let end = ix + 1
+    while end < s.talk.list.len() && s.talk.list[end].depth > r.depth { end += 1 }
+    let out = [s.talk.list[i].clone() for i in 0..ix + 1]
+    if end > ix + 1 { s.talk.away.insert(r.id.clone(), [s.talk.list[i].clone() for i in ix + 1..end]) }
+    else if s.talk.away.lookup(r.id) is .Some(back) { for x in back { out.push(x.clone()) } }
+    else { out.push(Remark { more: r.more.clone(), label: "Loading", depth: 1 }); s.more_talk(r.more, 1) }
+    for i in end..s.talk.list.len() { out.push(s.talk.list[i].clone()) }
+    s.talk.list = out
+}
+
+fn State.more_talk(mut s: State, token: str, depth: u32) {
+    if token.len() == 0 || s.talk.asked.contains(token) { return }
+    s.talk.asked.push(token.clone())
+    s.asks.push(.Talk { id: s.talk.id.clone(), token: token.clone(), depth })
+}
+
+/// Comments show at once and go to YouTube; what it makes of them takes their place on reload.
+fn State.like_remark(mut s: State, ix: u64) {
+    if ix >= s.talk.list.len() { return }
+    let r = s.talk.list[ix].clone()
+    let action = if r.liked { r.unlike.clone() } else { r.like.clone() }
+    if action.len() == 0 { return }
+    s.talk.list[ix].liked = !r.liked
+    s.asks.push(.Remark { id: s.talk.id.clone(), what: "like", text: action, params: "" })
+}
+fn State.send_remark(mut s: State, answer: bool) {
+    let text = (if answer { s.talk.answer } else { s.talk.draft }).trim().clone()
+    if text.len() == 0 || s.talk.sending { return }
+    let params = s.talk.write.clone()
+    if answer { params = ""; for r in s.talk.list { if r.id == s.talk.answering { params = r.answer.clone() } } }
+    if params.len() == 0 { return }
+    s.talk.sending = true
+    s.asks.push(.Remark { id: s.talk.id.clone(), what: if answer { "answer" } else { "write" }, text, params })
+}
+/// One that was written, or why it wasn't.
+fn State.remark_sent(mut s: State, id: str, what: str, page: Remarks, ok: bool) {
+    if s.talk.id != id || what == "like" { return }
+    s.talk.sending = false
+    if !ok { return }
+    let after = s.talk.answering.clone()
+    let out: Vec<Remark> = []
+    if what == "write" { for x in page.list { out.push(x.clone()) } }
+    for r in s.talk.list { out.push(r.clone()); if what == "answer" && r.id == after { for x in page.list { out.push(Remark { depth: r.depth + 1, ..x.clone() }) } } }
+    s.talk.list = out
+    if what == "write" { s.talk.draft = "" } else { s.talk.answer = ""; s.talk.answering = "" }
+}
+
+// ---- Drawing
+
+/// The chips over the panel. The one that's on, clicked again, leaves the cover alone.
+fn aside_chips(mut v: ui.View<Msg>, s: State) {
+    v.row("chips", ui.Box { h: pt(40.0), w: .Hug, align: .Center, gap: 8.0 }) { v =>
+        for (key, name) in ASIDES {
+            if key == "talk" && !s.on("comments") { continue }
+            pill(mut v, key, name, s.aside == key, .Aside { to: key.clone() })
+        }
+    }
+}
+
+/// Rows of known heights in a window `h` tall, `y` down.
+priv fn window(hs: Vec<f32>, y: f32, h: f32) -> ui.ListAt {
+    let first: u64 = 0
+    let top = -y
+    while first + 1 < hs.len() && top + hs[first] < -60.0 { top += hs[first]; first += 1 }
+    let end = first
+    let below = top
+    while end < hs.len() && below < h + 60.0 { below += hs[end]; end += 1 }
+    ui.ListAt { first, end, anchor: first, top, sticky: .None, count: hs.len() }
+}
+priv fn State.aside_at(s: State, hs: Vec<f32>, h: f32) -> f32 {
+    let whole: f32 = 24.0
+    for x in hs { whole += x }
+    round_to(between(s.aside_y - s.aside_glide.left, 0.0, max0(whole - h)), s.scale)
+}
+
+fn aside_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    v.col("aside", ui.Box { w: pt(w), h: pt(h), pad: ui.Insets { left: 0.0, top: 72.0, right: 0.0, bottom: 0.0 } }) { v =>
+        match s.aside {
+            "next" => next_rows(mut v, s, w, h - 72.0)
+            "related" => related_rows(mut v, s, w, h - 72.0)
+            _ => talk_rows(mut v, s, w, h - 72.0)
+        }
+    }
+}
+
+priv fn next_rows(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let from = min_u(s.at, s.queue.len())
+    let hs = [QUEUE_ROW for _ in from..s.queue.len()]
+    let at = window(hs, s.aside_at(hs, h), h)
+    v.list("up", ui.Box { w: pt(w), h: pt(h) }, at) { v =>
+        for i in at.first..at.end { let ix = from + i; v.row_ix(i, ui.Box { w: pt(w), h: pt(QUEUE_ROW) }) { v => track_row(mut v, s, "r", s.queue[ix], w - 12.0, .QueueJump { ix }, RowAs { queued: true, ix }) } }
+    }
+}
+
+priv fn note(mut v: ui.View<Msg>, text: str, w: f32) { line(mut v, "note", text, MEDIUM, 15.0, ink(DIM), w) }
+
+/// A title, a song, or a row of cards.
+enum Kin { Title { shelf: u64 }, Song { shelf: u64, ix: u64 }, Cards { shelf: u64, from: u64 } }
+
+priv fn related_rows(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let .Some(p) = s.pages.get_view("related:${s.playing_id()}") else { note(mut v, "", w); return }
+    if p.shelves.len() == 0 { note(mut v, "Nothing related to this song.", w); return }
+    let n = max_u((w / 170.0).to_u64(), 2)
+    let side = (w - 12.0 - GAP * (n - 1).to_f32()) / n.to_f32()
+    let kin: Vec<Kin> = []
+    let hs: Vec<f32> = []
+    for i in 0..p.shelves.len() {
+        kin.push(.Title { shelf: i }); hs.push(52.0)
+        for k in 0..p.shelves[i].tracks.len() { kin.push(.Song { shelf: i, ix: k }); hs.push(SONG_H) }
+        let k: u64 = 0
+        while k < p.shelves[i].cards.len() { kin.push(.Cards { shelf: i, from: k }); hs.push(side + COVER_H + 10.0); k += n }
+    }
+    let at = window(hs, s.aside_at(hs, h), h)
+    v.list("kin", ui.Box { w: pt(w), h: pt(h) }, at) { v =>
+        for i in at.first..at.end {
+            v.row_ix(i, ui.Box { w: pt(w), h: pt(hs[i]), gap: GAP, align: .Start }) { v =>
+                match kin[i] {
+                    .Title { shelf } => v.col("t", ui.Box { h: pt(52.0), justify: .Center }) { v => line(mut v, "t", p.shelves[shelf].title, HEAVY, 19.0, ink(TEXT), w - 20.0) }
+                    .Song { shelf, ix } => track_row(mut v, s, "r", p.shelves[shelf].tracks[ix], w - 12.0, .RelatedOpen { shelf, ix }, RowAs {})
+                    .Cards { shelf, from } => for k in from..min_u(from + n, p.shelves[shelf].cards.len()) { kin_card(mut v, s, p.shelves[shelf].cards[k], shelf, k, side) }
+                }
+            }
+        }
+    }
+}
+
+priv fn kin_card(mut v: ui.View<Msg>, s: State, c: Card, shelf: u64, ix: u64, side: f32) {
+    let round = c.kind is .Artist
+    let veil = v.style(ui.Style { hover_bg: .Some(shade(0.35)), radius: if round { side * 0.5 } else { 8.0 }, inherit_hover: true })
+    v.col_at("card", ix, ui.Box { w: pt(side), h: pt(side + COVER_H), gap: 3.0, align: if round { .Center } else { .Start } }) { v =>
+        v.stack("art", ui.Box { w: pt(side), h: pt(side) }) { v => cover(mut v, s, "p", c.thumb, side, if round { side * 0.5 } else { 8.0 }); v.rect("over", ui.Box { w: pt(side), h: pt(side), style: veil }) }
+        v.spacer("g", .Fill, pt(5.0))
+        line(mut v, "t", c.title, SEMI, 14.0, ink(TEXT), side)
+        line(mut v, "s", c.subtitle, REGULAR, 12.5, ink(DIM), side)
+    }
+    v.on_click(.RelatedOpen { shelf, ix })
+    v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: card_menu(c, e.rect.x + e.x, e.rect.y + e.y) }), _ => .Pass } }
+}
+
+priv const TALK_PT: f32 = 14.5
+priv const INDENT: f32 = 40.0
+
+priv fn remark_w(r: Remark, w: f32) -> f32 { w - 58.0 - INDENT * min_u(r.depth.to_u64(), 2).to_f32() }
+priv fn paragraphs_h(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32) -> f32 { let h: f32 = 0.0; for p in text.split("\n") { h += text_h(mut v, p, f, w) }; h }
+
+priv fn talk_rows(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let t = s.talk
+    if t.state != "ready" { note(mut v, match t.state { "off" => "Comments are turned off for this song.", "failed" => "The comments didn't load.", _ => "" }, w); return }
+    let hs: Vec<f32> = [if t.write.len() > 0 { 104.0 } else { 46.0 }]
+    for r in t.list {
+        if r.label.len() > 0 { hs.push(44.0); continue }
+        hs.push(26.0 + paragraphs_h(mut v, r.text, font(face_for(r.text, REGULAR), TALK_PT), remark_w(r, w)) + 40.0 + (if t.answering == r.id { 54.0 } else { 0.0 }))
+    }
+    let at = window(hs, s.aside_at(hs, h), h)
+    v.list("talk", ui.Box { w: pt(w), h: pt(h) }, at) { v =>
+        for i in at.first..at.end {
+            if i == 0 { talk_head(mut v, s, w, hs[0]); continue }
+            let r = t.list[i - 1]
+            let left = INDENT * min_u(r.depth.to_u64(), 2).to_f32()
+            v.row_ix(i, ui.Box { w: pt(w), h: pt(hs[i]), pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                if r.label.len() > 0 { v.row("m", ui.Box { h: pt(44.0), align: .Center, pad: ui.Insets { left: 40.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => quiet(mut v, "more", if t.asked.contains(r.more) { "Loading" } else { r.label }, .Answers { ix: i - 1 }) } }
+                else { remark_row(mut v, s, r, i - 1, remark_w(r, w)) }
+            }
+        }
+    }
+}
+
+/// A small text button.
+priv fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style { font: font(SEMI, 13.0), color: .Some(ink(DIM)), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+    v.row(key, ui.Box { w: .Hug, h: pt(28.0), align: .Center }) { v => v.text("t", label, st) }
+    v.on_click(move msg)
+}
+
+priv fn talk_head(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let t = s.talk
+    v.col("head", ui.Box { w: pt(w), h: pt(h) }) { v =>
+        v.row("n", ui.Box { w: pt(w - 12.0), h: pt(42.0), align: .Center, gap: 16.0 }) { v =>
+            line(mut v, "c", t.count, SEMI, 15.0, ink(TEXT), 170.0)
+            v.space()
+            for (name, new) in [("Top", false), ("Newest", true)] {
+                let st = v.style(ui.Style { font: font(SEMI, 13.5), color: .Some(ink(if t.by_new == new { TEXT } else { FAINT })), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+                v.row(name, ui.Box { w: .Hug, h: pt(28.0), align: .Center }) { v => v.text("t", name, st) }
+                v.on_click(.TalkOrder { new })
+            }
+        }
+        if t.write.len() > 0 { talk_field(mut v, "write", "Add a comment", t.draft, w - 12.0, false) }
+    }
+}
+
+priv fn talk_field(mut v: ui.View<Msg>, key: str, hint: str, value: str, w: f32, answer: bool) {
+    let bg = v.style(ui.Style { bg: .Some(glass(0.08)), radius: 10.0, pad: ui.Insets.xy(12.0, 0.0) })
+    let st = v.style(ui.Style { font: font(face_for(value, REGULAR), 14.5), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
+    v.row(key, ui.Box { w: pt(w), h: pt(42.0), align: .Center, gap: 6.0, style: bg }) { v =>
+        v.field("q", hint, value, ui.FieldSpec { w: pt(w - 66.0), h: pt(24.0), style: st }) { move t => .TalkText { answer, text: move t } }
+        v.on_key(.Enter, ui.Mods {}, .TalkSend { answer })
+        if value.trim().len() > 0 { button(mut v, "send", I_UP, 32.0, 17.0, ink(TEXT), .TalkSend { answer }) }
+    }
+}
+
+priv fn remark_row(mut v: ui.View<Msg>, s: State, r: Remark, ix: u64, w: f32) {
+    cover(mut v, s, "p", r.photo, 28.0, 14.0)
+    v.spacer("g", pt(12.0), pt(1.0))
+    let f = font(face_for(r.text, REGULAR), TALK_PT)
+    v.col("c", ui.Box { w: pt(w) }) { v =>
+        v.row("who", ui.Box { w: pt(w), h: pt(24.0), align: .Center, gap: 8.0 }) { v =>
+            let nw = min_f((v.measure_text(r.author, font(face_for(r.author, SEMI), 13.0)) + 6.0).to_f64(), (w - 130.0).to_f64()).to_f32()
+            line(mut v, "a", r.author, SEMI, 13.0, if r.creator { ink(s.accent) } else { ink(TEXT) }, nw)
+            line(mut v, "t", r.at, REGULAR, 12.5, ink(FAINT), 110.0)
+        }
+        let n: u64 = 0
+        for p in r.text.split("\n") { v.text_box("x$n", p, pt(w), pt(text_h(mut v, p, f, w)), v.style(ui.Style { font: f, color: .Some(ink(TEXT)) })); n += 1 }
+        v.row("do", ui.Box { w: pt(w), h: pt(30.0), align: .Center, gap: 14.0 }) { v =>
+            let lit = v.style(ui.Style { font: font(ICONS, 14.0), color: .Some(if r.liked { ink(s.accent) } else { ink(DIM) }), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+            let num = v.style(ui.Style { font: font(REGULAR, 12.5), color: .Some(ink(DIM)) })
+            v.row("like", ui.Box { w: .Hug, h: pt(28.0), align: .Center, gap: 6.0 }) { v => v.text("i", I_THUMB, lit); v.text("n", if r.liked { r.likes_on } else { r.likes }, num) }
+            v.on_click(.TalkLike { ix })
+            if r.hearted { glyph(mut v, "h", I_LOVED, 14.0, 12.0, ink(RED)) }
+            if r.more.len() > 0 && r.replies.len() > 0 { quiet(mut v, "re", "${r.replies} ${if r.replies == "1" { "reply" } else { "replies" }}", .Answers { ix }) }
+            if r.answer.len() > 0 { quiet(mut v, "an", if s.talk.answering == r.id { "Cancel" } else { "Reply" }, .TalkAnswer { id: r.id.clone() }) }
+        }
+        if s.talk.answering == r.id { talk_field(mut v, "ans", "Reply", s.talk.answer, w - 12.0, true) }
+    }
+}

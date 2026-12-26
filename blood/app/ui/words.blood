@@ -30,7 +30,7 @@ fn State.sung(s: State) -> u64 {
 
 /// Whether words are lighting up now, which takes every frame.
 fn State.singing(s: State) -> bool {
-    if s.now_x == 0.0 || !s.show_lyrics || !s.lyrics.words || !s.playing || s.lyrics.lines.len() == 0 { return false }
+    if s.now_x == 0.0 || s.aside != "lyrics" || !s.lyrics.words || !s.playing || s.lyrics.lines.len() == 0 { return false }
     let l = s.lyrics.lines[s.sung()]
     l.parts.len() > 0 && s.sing_at() < l.time + l.len + FADE
 }
@@ -162,7 +162,7 @@ priv fn rows_of(mut v: ui.View<Msg>, l: Line, z: Sung, under: bool) -> Vec<Vec<(
 }
 
 /// The height of text wrapped at `w`, broken where the toolkit breaks it: between words.
-priv fn text_h(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32) -> f32 {
+fn text_h(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32) -> f32 {
     let one = ceil(f.size_pt * 1.35)
     let whole = v.measure_text(text, f)
     if whole <= w - 1.0 { return one }

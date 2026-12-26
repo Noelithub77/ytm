@@ -13,6 +13,10 @@ pub enum Ask {
     Dislike { id: str }
     Dial { song: bool, id: str, pin: bool }
     Lyrics { track: Track }
+    /// A song's comments: the first page, or the one `token` leads to.
+    Talk { id: str, token: str, depth: u32 }
+    /// Likes, answers or writes a comment.
+    Remark { id: str, what: str, text: str, params: str }
     /// Romanization and translation of some lines.
     Mean { all: Meanings }
     /// Put the song in the account's history.
@@ -42,6 +46,8 @@ pub enum News {
     Stream { generation: u64, stream: Stream }
     Lyrics { id: str, sources: Vec<Lyrics> }
     Meanings { all: Meanings }
+    Remarks { id: str, token: str, page: Remarks, ok: bool, off: bool }
+    RemarkSent { id: str, what: str, page: Remarks, ok: bool }
     /// The song joined the account's history: the page of it is out of date.
     Played
     Failed { key: str, why: str }
@@ -64,6 +70,10 @@ enum Want {
     Radio { id: str, smart: bool }
     Stream { id: str, generation: u64 }
     Words { what: str, id: str }
+    /// The song's panels, for its comments or its Related page.
+    Panels { key: str }
+    Talk { id: str, token: str, depth: u32 }
+    Remark { id: str, what: str }
     /// Better Lyrics' browser check, then the pass it buys.
     Check
     Pass
@@ -202,6 +212,7 @@ priv fn Worker.fetch(mut w: Worker, key: str) needs { Host, std.sys.Clock } {
         "playlist" => w.call("browse", "\"browseId\":${q("VL$id")}", true, move want)
         "album" => w.call("browse", "\"browseId\":${q(id)}", true, move want)
         "artist" => w.call("browse", "\"browseId\":${q(id)}", true, move want)
+        "related" => w.call("next", "\"videoId\":${q(id)}", true, .Panels { key: key.clone() })
         "explore" => w.call("browse", "\"browseId\":\"FEmusic_new_releases_albums\"", true, move want)
         "search" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
         "search-albums" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
@@ -219,6 +230,7 @@ fn parse_page(key: str, v: std.json.Value) -> Page {
         "playlist" => parse_list(v, false, key_id(key))
         "charts" => parse_list(v, false, "")
         "artist" => parse_artist(v)
+        "related" => { let p = Page {}; carousels(v, "contents/sectionListRenderer/contents", false, mut p); p }
         _ => parse_sections(v)
     }
 }
@@ -311,6 +323,19 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         }
         .Lyrics { track } => w.words(track, news)
         .Mean { all } => w.mean(all, news)
+        .Talk { id, token, depth } => {
+            if token.len() == 0 { w.call("next", "\"videoId\":${q(id)}", true, .Panels { key: "talk:$id" }) }
+            else { w.call("next", "\"continuation\":${q(token)}", true, .Talk { id, token, depth }) }
+        }
+        .Remark { id, what, text, params } => {
+            if w.read_only { return }
+            let (to, rest): (str, str) = match what {
+                "like" => ("comment/perform_comment_action", "\"actions\":[${q(text)}]")
+                "answer" => ("comment/create_comment_reply", "\"createReplyParams\":${q(params)},\"commentText\":${q(text)}")
+                _ => ("comment/create_comment", "\"createCommentParams\":${q(params)},\"commentText\":${q(text)}")
+            }
+            w.call(to, rest, true, .Remark { id, what })
+        }
         .Played { id } => {
             if w.read_only || !w.session.signed_in() || w.sts == 0 { return }
             w.call("player", "\"videoId\":${q(id)},\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":${w.sts}}}", true, .Tracking)
@@ -444,6 +469,27 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             tell(news, .Stream { generation, stream })
         }
         .Words { what, id } => w.words_in(what, id, ok, ev.status, body, v, news)
+        .Panels { key } => {
+            let id = key_id(key)
+            let talk = key_kind(key) == "talk"
+            let (page, token): (str, str) = ("", "")
+            each(v, "contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs") { x =>
+                let to = str_at(x, "tabRenderer/endpoint/browseEndpoint/browseId")
+                if to.starts_with("MPTR") { page = to }
+                // The one with a list that loads later: up next has the queue, the others a page.
+                if token.len() == 0 { if at(x, "tabRenderer/content/sectionListRenderer") is .Some(c) { token = text_under(c, "continuation"); if token.len() == 0 { token = text_under(c, "token") } } }
+            }
+            if talk {
+                if token.len() > 0 { w.call("next", "\"continuation\":${q(token)}", true, .Talk { id, token: "", depth: 0 }) }
+                else { tell(news, .Remarks { id, token: "", page: Remarks {}, ok, off: ok }) }
+            } else if page.len() > 0 { w.call("browse", "\"browseId\":${q(page)}", true, .Page { key }) }
+            else { tell(news, .Page { key, page: Page {}, live: true }) }
+        }
+        .Talk { id, token, depth } => tell(news, .Remarks { id, token, page: read_remarks(v, depth), ok, off: false })
+        .Remark { id, what } => {
+            if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the ${if what == "like" { "like" } else { "comment" }}." }) }
+            tell(news, .RemarkSent { id, what, page: read_remarks(v, 0), ok })
+        }
         .Check => w.check_done(body)
         .Pass => { if ok { w.pass_in(v) } }
         .Mean { all, step } => w.meant(all, step, ok, v, news)

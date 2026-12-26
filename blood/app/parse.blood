@@ -224,7 +224,7 @@ priv fn rows(v: std.json.Value, path: str, mut p: Page, mut s: Shelf) {
     }
 }
 
-priv fn carousels(v: std.json.Value, path: str, videos: bool, mut p: Page) {
+fn carousels(v: std.json.Value, path: str, videos: bool, mut p: Page) {
     each(v, path) { sec =>
         let .Some(r) = at(sec, "musicCarouselShelfRenderer") else { return }
         let h: str = "header/musicCarouselShelfBasicHeaderRenderer"
