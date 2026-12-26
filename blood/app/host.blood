@@ -22,6 +22,8 @@ struct PlayerState {
     loading: u32 = 0
     ended: u32 = 0
     failed: u32 = 0
+    quiet_ms: u32 = 0
+    slept: u32 = 0
 }
 
 /// Every call is safe from any thread; `reply_*` belong to the worker and `image_*` to the UI.
@@ -44,13 +46,23 @@ shareable extern service Host {
     fn image_next(mut out: HostEvent) -> i32 = "ytmh_image_next"
     fn image_take(mut out: [u8]) -> u64 = "ytmh_image_take"
     fn sky(mut out: [u8], w: u32, h: u32, moving: i32, piece: u32, at: [f32]) -> i32 = "ytmh_sky"
-    fn play(url: [u8], generation: u64, at: f64, paused: u32) = "ytmh_play"
-    fn pause(paused: u32) = "ytmh_pause"
+    fn play(url: [u8], generation: u64, at: f64, paused: u32, gain: f64, fade: f64) = "ytmh_play"
+    fn queue(url: [u8], generation: u64, gain: f64) = "ytmh_queue"
+    fn gain(db: f64) = "ytmh_gain"
+    fn pause(paused: u32, fade_ms: u32) = "ytmh_pause"
     fn seek(seconds: f64) = "ytmh_seek"
     fn volume(percent: f64) = "ytmh_volume"
-    fn filter(af: [u8]) = "ytmh_filter"
-    fn speed(speed: f64) = "ytmh_speed"
+    fn tempo(speed: f64, pitch: f64, keep_pitch: u32) = "ytmh_tempo"
     fn player(mut out: PlayerState) = "ytmh_player"
+    fn sleep(seconds: f64) = "ytmh_sleep"
+    fn outputs(mut out: [u8]) -> u64 = "ytmh_outputs"
+    fn output(name: [u8]) = "ytmh_output"
+    fn eq(sliders: [f32], on: u32, no_clip: u32) = "ytmh_eq"
+    fn eq_curve(sliders: [f32], mut out: [f32]) = "ytmh_eq_curve"
+    fn stereo(crossfeed: u32, mono: u32, balance: f32) = "ytmh_stereo"
+    fn reverb(amount: f32, room: u32) = "ytmh_reverb"
+    fn bars_on(bars: u32, pulse: u32) = "ytmh_bars_on"
+    fn bars(mut out: [f32]) = "ytmh_bars"
     fn secret_load(mut out: [u8]) -> u64 = "ytmh_secret_load"
     fn secret_save(s: [u8]) -> i32 = "ytmh_secret_save"
     fn command_next(mut out: [u8]) -> i32 = "ytmh_command_next"

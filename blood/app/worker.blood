@@ -7,7 +7,7 @@ pub enum Ask {
     Open { key: str, force: bool }
     More { key: str, token: str }
     /// A song's radio, or a list's own queue.
-    Radio { id: str }
+    Radio { id: str, smart: bool }
     Stream { id: str, generation: u64 }
     Like { id: str, on: bool }
     Dislike { id: str }
@@ -42,7 +42,7 @@ pub struct Lyrics { id: str = "", synced: bool = false, source: str = "", lines:
 pub enum News {
     Page { key: str, page: Page, live: bool }
     More { key: str, page: Page }
-    Queue { id: str, tracks: Vec<Track> }
+    Queue { id: str, tracks: Vec<Track>, smart: bool }
     Stream { generation: u64, stream: Stream }
     Lyrics { lyrics: Lyrics }
     /// The song joined the account's history: the page of it is out of date.
@@ -64,7 +64,7 @@ enum Want {
     /// Liked songs and other long lists: the pages so far.
     Rest { key: str, page: Page }
     More { key: str }
-    Radio { id: str }
+    Radio { id: str, smart: bool }
     Stream { id: str, generation: u64 }
     Lyrics { track: Track }
     ChartList { key: str }
@@ -249,9 +249,9 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
             let search = key.starts_with("search")
             w.call(if search { "search" } else { "browse" }, "\"continuation\":${q(token)}", true, .More { key })
         }
-        .Radio { id } => {
+        .Radio { id, smart } => {
             let list = if id.len() == 11 { "RDAMVM$id" } else { id.clone() }
-            w.call("next", "\"playlistId\":${q(list)},\"params\":\"wAEB8gECeAE%3D\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"", true, .Radio { id })
+            w.call("next", "\"playlistId\":${q(list)},\"params\":\"wAEB8gECeAE%3D\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"", true, .Radio { id, smart })
         }
         .Stream { id, generation } => w.stream(id, generation)
         .Like { id, on } => {
@@ -486,7 +486,7 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             for i in 0..page.tracks.len() { if views.lookup(page.tracks[i].id) is .Some(n) { page.tracks[i].plays = n } }
             w.arrived(key, move page, news)
         }
-        .Radio { id } => tell(news, .Queue { id, tracks: parse_queue(v).tracks })
+        .Radio { id, smart } => tell(news, .Queue { id, tracks: parse_queue(v).tracks, smart })
         .Stream { id: _, generation } => {
             let stream = if ok { parse_player(v) } else { Stream { refused: failure(ev.status) } }
             tell(news, .Stream { generation, stream })

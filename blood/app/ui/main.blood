@@ -13,7 +13,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
     })
     sh.on_change { w => .Window { w: w.w, h: w.h, scale: w.scale } }
     sh.fd(fd, .Wake)
-    if s.playing || s.fading > 0 { sh.every("tick", std.time.millis(33), .Tick) }
+    if s.playing || s.fading > 0 { sh.every("tick", std.time.millis(if s.now && s.on("visualizer") { 16 } else { 33 }), .Tick) }
 }
 
 /// What the loop keeps to itself: pictures on their way, and what was last sent out.
@@ -34,6 +34,8 @@ struct Loop {
     /// The sidebar, the queue and Now Playing on their way, and the widths the background last had.
     tracks: Vec<ui.motion.Track> = []
     drawn: f32 = -1.0
+    /// When the sleep timer goes off, 0: it's off.
+    sleep_at: u64 = 0
     /// The cover the background was last made from.
     sky: str = ""
 }
@@ -213,7 +215,7 @@ priv fn Loop.skies(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) ne
     if !ticked && !s.dirty && !slid { return }
     l.beat = s.beat
     l.drawn = s.side_w + s.queue_w * 7.0
-    let moving: i32 = if ticked && s.playing && s.moving { 1 } else { 0 }
+    let moving: i32 = if ticked && s.playing && s.on("anim_bg") { 1 } else { 0 }
     let pieces = sky_pieces(s)
     for i in 0..5 {
         let (x, y, w, h, dark) = pieces[i]
@@ -224,51 +226,6 @@ priv fn Loop.skies(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) ne
         r.with_window(.Main) { mut w => s.sky[i] = w.replace_image(s.sky[i], b, nw.to_u64(), nh.to_u64()) }
         r.invalidate(.Main)
     }
-}
-
-/// mpv's volume is a cube: 60 dB per tenfold. Loud songs are turned down to YouTube's level.
-priv fn percent(s: State) -> f64 {
-    let quieter = if s.level && s.loudness > 0.0 { std.f64.pow(10.0, -s.loudness / 60.0) } else { 1.0 }
-    s.volume.to_f64() * 100.0 * quieter
-}
-
-priv fn Loop.sounds(mut l: Loop, mut s: State) needs { Host } {
-    let todo = s.sound.clone()
-    s.sound = []
-    for x in todo {
-        match x {
-            .Pause { on } => Host.pause(if on { 1 } else { 0 })
-            .Seek { to } => Host.seek(to)
-            .Volume => Host.volume(percent(s))
-        }
-    }
-    let was = s.player
-    Host.player(mut s.player)
-    if s.player.generation != s.generation { s.player = was; return }
-    if !s.loaded { return }
-    let id = s.playing_id()
-    if s.player.failed != 0 && s.fallback != s.generation {
-        // mpv finds the song itself with yt-dlp when YouTube refuses the quick way.
-        s.fallback = s.generation
-        Host.play("https://music.youtube.com/watch?v=$id", s.generation, s.start_at, if s.playing { 0 } else { 1 })
-        return
-    }
-    if s.playing && s.reported != s.generation && s.player.position > 20.0 {
-        s.reported = s.generation
-        s.asks.push(.Played { id: id.clone() })
-    }
-    if s.player.ended != 0 && s.playing { s.next(false) }
-}
-
-priv fn Loop.stream(mut l: Loop, mut s: State, generation: u64, stream: Stream) needs { Host } {
-    if generation != s.generation { return }
-    s.loudness = stream.loudness
-    Host.volume(percent(s))
-    let refused = stream.url.len() == 0
-    if refused { s.fallback = s.generation }
-    Host.play(if refused { "https://music.youtube.com/watch?v=${s.playing_id()}" } else { stream.url }, generation, s.start_at, if s.playing { 0 } else { 1 })
-    s.loaded = true
-    s.player = PlayerState { position: s.start_at, generation, loading: 1 }
 }
 
 priv fn repeat_name(r: Repeat) -> str { match r { .Off => "off", .All => "all", .One => "one" } }
@@ -367,11 +324,13 @@ fn keep_prefs(s: State) needs { Host } { let _ = Host.store_put("prefs", std.jso
 
 fn load_state() -> State needs { Host } {
     let prefs = std.json.decode<Prefs>(stored("prefs")) catch { _ => import_prefs() }
+    if prefs.imported < 2 { import_settings(mut prefs) }
     let s = State.new(prefs)
     // The first frame shows what was there last time.
     for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }
     if s.pages.get_view("liked") is .Some(p) { for t in p.tracks { s.liked.insert(t.id.clone(), true) } }
     for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: false }) }
+    if s.on("resume_on_open") && s.queue.len() > 0 { s.play_pause() }
     s.account = std.json.decode<Link>(stored("account")) ?? Link {}
     s.asks.push(.Account)
     s.asks.push(.Open { key: "charts:${s.country}", force: false })

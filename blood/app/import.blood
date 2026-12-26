@@ -80,6 +80,18 @@ fn import_prefs() -> Prefs needs { Host } {
     p
 }
 
+/// The Rust app's own values for the settings both have.
+fn import_settings(mut p: Prefs) needs { Host } {
+    let file = rust_file("app.ron")
+    if file.len() == 0 { return }
+    for x in all_settings() {
+        let to = ron_text(file, x.key)
+        if to.len() == 0 { continue }
+        p.set = [l.clone() for l in p.set if l.name != x.key]
+        p.set.push(Link { name: x.key.clone(), id: to })
+    }
+}
+
 test "a setting is read whole, with quotes and backslashes inside it" {
     let file = "{\n    \"volume\": \"0.5\",\n    \"speed_dial_order\": \"[\\\"a\\\\\\\\b\\\",\\\"c\\\"]\",\n}"
     assert ron_text(file, "volume") == "0.5"

@@ -1,0 +1,249 @@
+/// What plays, and how: the song and the one after it, crossfades, the sleep timer, the loop
+/// within a song, and handing the sound's settings to the C side.
+namespace ytm
+
+/// The song after this one, asked for ahead so it starts at once: it follows without a gap, or
+/// fades in over the end of this one.
+struct Ahead { id: str = "", generation: u64 = 0, stream: Stream = Stream {}, asked: bool = false, ready: bool = false, queued: bool = false }
+
+/// A stretch of the playing song played over and over. It loops once it has an end.
+struct Stretch { id: str = "", from: f64 = 0.0, to: f64 = 0.0 }
+
+/// The shortest stretch that loops.
+priv const LEAST: f64 = 2.0
+
+fn Stretch.begin(mut r: Stretch, at: f64) { r.from = at; if r.to < at + LEAST { r.to = 0.0 } }
+/// A start that would come after the end, or too close, goes back to the song's beginning.
+fn Stretch.finish(mut r: Stretch, at: f64) { if at < r.from + LEAST { r.from = 0.0 }; r.to = if at >= LEAST { at } else { 0.0 } }
+
+test "a loop's ends never cross" {
+    let r = Stretch { id: "a" }
+    r.begin(30.0)
+    r.finish(20.0)
+    assert r.from == 0.0 && r.to == 20.0
+    r.begin(19.0)
+    assert r.to == 0.0
+    r.finish(1.0)
+    assert r.to == 0.0
+}
+
+fn State.fresh(mut s: State) -> u64 { s.made += 1; s.made }
+
+/// Where the queue goes from here by itself.
+fn State.next_at(s: State) -> Option<u64> {
+    if s.queue.len() == 0 { return .None }
+    if s.repeat is .One { return .Some(s.at) }
+    if s.at + 1 < s.queue.len() { return .Some(s.at + 1) }
+    if s.repeat is .All { .Some(0) } else { .None }
+}
+
+/// What a song is turned up or down by, in dB. YouTube gives how far it is over its own level.
+fn State.gain(s: State, loudness: f64) -> f64 {
+    let how = s.setting("normalize")
+    if how == "off" || loudness == 0.0 { return 0.0 }
+    let by = (if how == "quiet" { -5.0 } else { 0.0 }) - loudness
+    if by > 6.0 { 6.0 } else { by }
+}
+
+fn State.fade_secs(s: State) -> f64 { if s.on("crossfade") { s.num("crossfade_secs") } else { 0.0 } }
+
+/// Starts the queue's current song, over the end of the last one when `fade` says so.
+fn State.start(mut s: State, fade: f64 = 0.0) {
+    if s.at >= s.queue.len() { s.playing = false; return }
+    let id = s.playing_id()
+    s.playing = true
+    s.start_at = 0.0
+    if s.ahead.ready && s.ahead.id == id && s.ahead.stream.url.len() > 0 {
+        s.generation = s.ahead.generation
+        s.loaded = true
+        s.loudness = s.ahead.stream.loudness
+        s.player = PlayerState { generation: s.generation, loading: 1 }
+        s.sound.push(.Play { url: s.ahead.stream.url.clone(), fade })
+    } else {
+        s.generation = s.fresh()
+        s.loaded = false
+        s.sound.push(.Pause { on: true })
+        s.asks.push(.Stream { id, generation: s.generation })
+    }
+    s.ahead = Ahead {}
+    s.began()
+}
+
+/// What a song's start brings with it, however it started.
+priv fn State.began(mut s: State) {
+    let t = s.queue[s.at].clone()
+    s.fallback = 0
+    s.seeking = .None
+    s.goal = .None
+    s.lyrics = Lyrics { id: t.id.clone() }
+    s.lyrics_state = "loading"
+    s.lyrics_home()
+    s.asks.push(.Lyrics { track: t.clone() })
+    if s.on("autoplay") && s.at + 2 >= s.queue.len() && s.repeat is .Off { s.asks.push(.Radio { id: t.id.clone(), smart: false }) }
+    s.follow()
+    s.save = true
+}
+
+fn State.next(mut s: State, by_hand: bool) {
+    if s.queue.len() == 0 { return }
+    // A step by hand blends for a moment too, so the last song isn't cut off mid-note.
+    let fade = if !by_hand { s.fade_secs() } else if s.on("crossfade_skips") && s.on("crossfade") { s.fade_secs() } else { 0.25 }
+    if s.repeat is .One && !by_hand { s.start(fade); return }
+    if s.at + 1 < s.queue.len() { s.at += 1; s.start(fade) }
+    else if s.repeat is .All { s.at = 0; s.start(fade) }
+    else { s.playing = false; s.sound.push(.Pause { on: true }) }
+}
+
+/// The next song waits at its start, for the sleep timer set to this one's end.
+priv fn State.rest(mut s: State) {
+    s.sleep = ""
+    s.playing = false
+    if s.next_at() is .Some(to) { s.at = to; s.loaded = false; s.start_at = 0.0; s.generation = s.fresh(); s.ahead = Ahead {}; s.lyrics_state = "none"; s.follow(); s.save = true }
+}
+
+/// Mixes songs like the one playing into a shuffled queue, one after every three.
+fn State.stir(mut s: State, tracks: Vec<Track>) {
+    if !s.shuffle || !s.on("smart_shuffle") { return }
+    let had = Set.new<str>()
+    for t in s.queue { let _ = had.insert(t.id.clone()) }
+    let to = s.at + 4
+    for t in tracks {
+        if to > s.queue.len() { break }
+        if !had.insert(t.id.clone()) { continue }
+        let mixed = t.clone()
+        mixed.mixed = true
+        put_at(mut s.queue, to, mixed)
+        to += 4
+    }
+    s.save = true
+}
+
+fn State.unstir(mut s: State) {
+    let id = s.playing_id()
+    let now = s.at
+    let kept: Vec<Track> = []
+    for i in 0..s.queue.len() { if i == now { s.at = kept.len() }; if !s.queue[i].mixed || i == now { kept.push(s.queue[i].clone()) } }
+    if id.len() > 0 { s.queue = kept }
+}
+
+/// mpv's volume is a cube, as the logarithmic slider is.
+fn percent(s: State) -> f64 { (if s.on("log_volume") { s.volume.to_f64() } else { std.f64.pow(s.volume.to_f64(), 1.0 / 3.0) }) * 100.0 }
+
+/// Every setting of the sound, at once: each is a number the C side glides to.
+fn State.tune(s: State) needs { Host } {
+    let bands: Vec<f32> = s.bands()
+    Host.eq(bands, if s.on("eq") { 1 } else { 0 }, if s.on("eq_no_clip") { 1 } else { 0 })
+    Host.stereo(match s.setting("crossfeed") { "light" => 1, "medium" => 2, "strong" => 3, _ => 0 }, if s.on("mono") { 1 } else { 0 }, (s.num("balance") / 100.0).to_f32())
+    let on = s.on("tempo")
+    Host.reverb(if on { (s.num("reverb") / 100.0).to_f32() } else { 0.0 }, match s.setting("reverb_room") { "hall" => 1, "big_hall" => 2, _ => 0 })
+    Host.tempo(if on { s.num("speed") } else { 1.0 }, if on { std.f64.pow(2.0, s.num("transpose") / 12.0) } else { 1.0 }, if s.on("keep_pitch") { 1 } else { 0 })
+    Host.output(s.setting("audio_device"))
+    Host.bars_on(if s.on("visualizer") { 1 } else { 0 }, if s.on("reactive_bg") { 1 } else { 0 })
+    Host.gain(s.gain(s.loudness))
+    Host.volume(percent(s))
+}
+
+fn Loop.sounds(mut l: Loop, mut s: State) needs { Host, std.sys.Clock } {
+    if s.tuned { s.tuned = false; s.tune(); s.curve = Vec.filled<f32>(181, 0.0); Host.eq_curve(s.bands(), mut s.curve) }
+    if s.page == "settings" && s.outputs.len() == 0 { s.outputs = outputs() }
+    if s.now && s.playing && s.on("visualizer") { if s.bars.len() == 0 { s.bars = Vec.filled<f32>(25, 0.0) }; Host.bars(mut s.bars) }
+    let now = std.sys.Clock.now()
+    if s.sleep_ask is .Some(minutes) {
+        s.sleep_ask = .None
+        l.sleep_at = if minutes == 0 { 0 } else { now + minutes * 60_000_000_000 }
+        Host.sleep(minutes.to_f64() * 60.0)
+    }
+    if l.sleep_at > 0 { s.sleep_left = l.sleep_at.saturating_sub(now) / 1_000_000_000 }
+    let todo = s.sound.clone()
+    s.sound = []
+    for x in todo {
+        match x {
+            .Pause { on } => Host.pause(if on { 1 } else { 0 }, if s.on("pause_fade") { 200 } else { 20 })
+            .Seek { to } => Host.seek(to)
+            .Volume => Host.volume(percent(s))
+            .Play { url, fade } => Host.play(url, s.generation, s.start_at, if s.playing { 0 } else { 1 }, s.gain(s.loudness), fade)
+        }
+    }
+    let was = s.player
+    Host.player(mut s.player)
+    if s.ahead.queued && s.player.generation == s.ahead.generation && s.generation != s.ahead.generation {
+        // It went on by itself.
+        if s.next_at() is .Some(to) { s.at = to }
+        s.generation = s.ahead.generation
+        s.loudness = s.ahead.stream.loudness
+        s.loaded = true
+        s.start_at = 0.0
+        s.ahead = Ahead {}
+        s.began()
+        s.dirty = true
+    }
+    if s.player.generation != s.generation { s.player = was; return }
+    if !s.loaded { return }
+    let id = s.playing_id()
+    if s.player.failed != 0 && s.fallback != s.generation {
+        // mpv finds the song itself with yt-dlp when YouTube refuses the quick way.
+        s.fallback = s.generation
+        Host.play("https://music.youtube.com/watch?v=$id", s.generation, s.start_at, if s.playing { 0 } else { 1 }, 0.0, 0.0)
+        return
+    }
+    if s.player.slept != 0 && s.playing { s.playing = false; s.sleep = ""; l.sleep_at = 0; s.dirty = true; return }
+    if !s.playing { return }
+    if s.reported != s.generation && s.player.position > 20.0 {
+        s.reported = s.generation
+        s.asks.push(.Played { id: id.clone() })
+    }
+    let at = s.player.position
+    if s.stretch.id == id && s.stretch.to > 0.0 && s.goal is .None && s.seeking is .None && (at >= s.stretch.to || s.player.ended != 0) { let from = s.stretch.from; s.seek(from); return }
+    if s.player.ended != 0 { if s.sleep == "end" { s.rest() } else { s.next(false) }; return }
+    let long = s.player.duration
+    let looping = s.stretch.id == id && s.stretch.to > 0.0
+    if s.on("skip_silence") && long > 0.0 && at > long * 0.5 && s.player.quiet_ms > 3000 && s.sleep != "end" && !looping { s.next(false); return }
+    s.look_ahead(at)
+    let secs = s.fade_secs()
+    if secs > 0.0 && s.ahead.ready && s.sleep != "end" && !looping && long > secs * 2.5 && long - at <= secs && s.seeking is .None && s.goal is .None { s.next(false) }
+}
+
+/// Asks for the next song once this one has settled in, and queues it behind.
+priv fn State.look_ahead(mut s: State, at: f64) needs { Host } {
+    let id: str = if s.next_at() is .Some(to) { s.queue[to].id.clone() } else { "" }
+    if s.ahead.id != id {
+        if s.ahead.queued { Host.queue("", 0, 0.0) }
+        s.ahead = Ahead { id }
+    }
+    if s.ahead.id.len() == 0 { return }
+    if !s.ahead.asked && at > 3.0 {
+        s.ahead.asked = true
+        s.ahead.generation = s.fresh()
+        s.asks.push(.Stream { id: s.ahead.id.clone(), generation: s.ahead.generation })
+    }
+    let chain = s.ahead.ready && s.ahead.stream.url.len() > 0 && s.on("gapless") && !s.on("crossfade") && s.sleep != "end" && !(s.stretch.id == s.playing_id() && s.stretch.to > 0.0)
+    if chain == s.ahead.queued { return }
+    s.ahead.queued = chain
+    if chain { Host.queue(s.ahead.stream.url, s.ahead.generation, s.gain(s.ahead.stream.loudness)) } else { Host.queue("", 0, 0.0) }
+}
+
+fn Loop.stream(mut l: Loop, mut s: State, generation: u64, stream: Stream) needs { Host } {
+    if generation == s.ahead.generation && s.ahead.asked { s.ahead.stream = stream.clone(); s.ahead.ready = true; return }
+    if generation != s.generation { return }
+    s.loudness = stream.loudness
+    let refused = stream.url.len() == 0
+    if refused { s.fallback = s.generation }
+    Host.play(if refused { "https://music.youtube.com/watch?v=${s.playing_id()}" } else { stream.url }, generation, s.start_at, if s.playing { 0 } else { 1 }, s.gain(s.loudness), 0.0)
+    s.loaded = true
+    s.player = PlayerState { position: s.start_at, generation, loading: 1 }
+}
+
+/// Where sound can go, as mpv names it, the system's own choice first.
+priv fn outputs() -> Vec<(str, str)> needs { Host } {
+    let b = Vec.filled<u8>(65536, 0)
+    let n = Host.outputs(mut b)
+    let out: Vec<(str, str)> = [("", "System default")]
+    let all = std.json.Value.parse(text_of(b, n)) ?? .Null
+    for i in 0..all.len() {
+        let .Some(x) = all.at_view(i) else { continue }
+        let name = str_at(x, "name")
+        // One sound server is enough: the others name the same devices again.
+        if name.starts_with("pipewire/") { out.push((name, str_at(x, "description"))) }
+    }
+    out
+}

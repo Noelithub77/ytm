@@ -85,6 +85,9 @@ ICONS = {
     0xF109: lambda p: (stroke(p, arc(10, 0, 360)), stroke(p, [(12, 11.5), (12, 16.5)]), dot(p, 12, 7.8, 1.25)),
     0xF10A: lambda p: stroke(p, [(17, 3), (21, 7), (7.5, 20.5), (2, 22), (3.5, 16.5), (17, 3)]),
     0xF10B: lambda p: [stroke(p, [(3, y), (x, y)]) for y, x in ((6, 21), (12, 15), (18, 9))],
+    # A dial for the speed, and a moon for the sleep timer.
+    0xF10C: lambda p: (stroke(p, arc(9.5, 145, 395)), stroke(p, [(12, 13), (16.2, 8.2)]), dot(p, 12, 13, 1.7)),
+    0xF10D: lambda p: stroke(p, [(12 + 9 * math.cos(math.radians(a)), 12 + 9 * math.sin(math.radians(a))) for a in range(0, 271, 6)] + [(12 + 5.0 + 6.4 * math.cos(math.radians(a)) - 0.4, 7.4 + 6.4 * math.sin(math.radians(a))) for a in range(225, 44, -6)] + [(21, 12)]),
 }
 order = font.getGlyphOrder()
 for code, draw in ICONS.items():

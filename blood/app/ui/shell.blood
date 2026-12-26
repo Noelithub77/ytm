@@ -275,12 +275,17 @@ priv fn seek_line(mut v: ui.View<Msg>, s: State, w: f32) {
     v.stack("seek", ui.Box { w: pt(w), h: pt(14.0) }) { v =>
         v.rect("back", ui.Box { w: pt(w), h: pt(3.0), style: back })
         v.rect("fill", ui.Box { w: pt(w * x), h: pt(3.0), style: fill })
+        if s.stretch.id == s.playing_id() && total > 0.0 && s.stretch.id.len() > 0 {
+            // The loop's ends.
+            let mark = v.style(ui.Style { bg: .Some(ink(TEXT)), radius: 1.5 })
+            for (k, to) in [("from", s.stretch.from.to_f32()), ("to", s.stretch.to.to_f32())] { if k == "from" || to > 0.0 { v.row(k, ui.Box { w: pt(w), h: pt(9.0), pad: ui.Insets { left: w * to / total, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("m", ui.Box { w: pt(3.0), h: pt(9.0), style: mark }) } } }
+        }
         v.row("k", ui.Box { w: pt(w), h: pt(14.0), pad: ui.Insets { left: max0(w * x - 6.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("d", ui.Box { w: pt(12.0), h: pt(12.0), style: knob }) }
     }
     v.on_drag { e =>
         match e.kind { .Start => .Some(.SeekDrag { at: e.ratio_x() }), .Move => .Some(.SeekDrag { at: e.ratio_x() }), .End => .Some(.SeekDone { at: e.ratio_x() }), _ => .None }
     }
-    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.SeekBy { by: -5.0 * dy.to_f64() / 24.0 }), _ => .Pass } }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.SeekBy { by: -5.0 * dy.to_f64() / 24.0 }), .Down { button: .Right, .. } => .Send(.MenuAt { menu: Menu { x: e.rect.x + e.x, y: e.rect.y, kind: "loop", at: s.duration() * (e.x / e.rect.w).to_f64() } }), _ => .Pass } }
 }
 
 /// One of the bar's buttons: lit, with a dot under it, while what it's for is on.
@@ -335,6 +340,8 @@ priv fn player_bar(mut v: ui.View<Msg>, s: State) {
                 if total > 0.0 && third > 330.0 { v.text_box("time", "${clock(s.position().to_u64())} / ${clock(total.to_u64())}", pt(110.0), pt(18.0), time); v.spacer("g", pt(8.0), pt(1.0)) }
                 button(mut v, "mute", if s.volume < 0.005 { I_MUTE } else if s.volume < 0.5 { I_QUIET } else { I_LOUD }, 34.0, 18.0, ink(DIM), .Mute)
                 if third > 300.0 { volume(mut v, s); v.spacer("g2", pt(12.0), pt(1.0)) }
+                if s.on("tempo") { toggle(mut v, s, "tempo", I_SPEED, 40.0, 18.0, s.num("speed") != 1.0 || s.num("transpose") != 0.0 || s.num("reverb") > 0.0, .Sheet { kind: "tempo" }) }
+                if s.sleep.len() > 0 { toggle(mut v, s, "sleep", I_MOON, 40.0, 17.0, true, .MenuAt { menu: Menu { x: s.w - 300.0, y: s.h - BAR_H, kind: "sleep" } }) }
                 toggle(mut v, s, "mic", I_MIC, 40.0, 18.0, s.now && s.show_lyrics, .LyricsShow)
                 toggle(mut v, s, "queue", I_QUEUE, 40.0, 18.0, s.queue_open, .QueueOpen)
                 toggle(mut v, s, "up", if s.now { I_DOWN } else { I_UP }, 40.0, 18.0, s.now, .Now { open: !s.now })
@@ -389,10 +396,10 @@ priv fn queue_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
             if s.queue.len() == 0 { line(mut v, "t", "Nothing queued yet", REGULAR, 14.5, ink(DIM), w - 40.0) }
             else {
                 v.row("b", ui.Box { h: pt(22.0), align: .Center, gap: 10.0 }) { v =>
-                    check(mut v, s, s.autoplay)
+                    check(mut v, s, s.on("autoplay"))
                     line(mut v, "t", "Autoplay similar songs", REGULAR, 14.5, ink(DIM), 200.0)
                 }
-                v.on_click(.Set { what: "autoplay" })
+                v.on_click(.Flip { key: "autoplay" })
             }
         }
         v.stack("l", ui.Box { w: pt(w), h: pt(list_h) }) { v =>
@@ -428,6 +435,7 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
         v.col("move", ui.Box { w: pt(s.w), h: pt(h), pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { v =>
             v.stack("sheet", ui.Box { w: pt(s.w), h: pt(s.h), style: bg }) { v =>
                 v.image("sky", ui.Size { w: s.w, h: h }, s.sky[4])
+                if s.on("visualizer") { visualizer(mut v, s, h) }
                 v.row("in", ui.Box { w: pt(s.w), h: pt(h) }) { v =>
                     v.col("left", ui.Box { w: pt(left), h: pt(h), align: .Center, justify: .Center, gap: 22.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { v =>
                         if s.song() is .Some(t) {
@@ -454,6 +462,18 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
         }
     }
     v.on_input { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(.LyricsScroll { dy, t: e.time_ns }), _ => .Pass } }
+}
+
+/// Bars along the bottom, one for each band of what's heard.
+priv fn visualizer(mut v: ui.View<Msg>, s: State, h: f32) {
+    let up = v.spring("viz", if s.playing { 1.0 } else { 0.0 }, motion.REFLOW)
+    if s.bars.len() < 25 || up < 0.01 { return }
+    let n: u64 = 24
+    let w = (s.w - 4.0 * (n + 1).to_f32()) / n.to_f32()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(s.accent, 0.3)), radius: 3.0 })
+    v.row("viz", ui.Box { w: pt(s.w), h: pt(h), align: .End, gap: 4.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { v =>
+        for i in 0..n { v.col_at("b", i, ui.Box { w: pt(w), h: pt(h), justify: .End }) { v => v.rect("r", ui.Box { w: pt(w), h: pt(max2(s.bars[i] * h * 0.22, 2.0) * up), style: st }) } }
+    }
 }
 
 /// The line being sung.
@@ -509,6 +529,20 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         for i in 0..SORTS.len() { items.push((if SORTS[i].0 == now { I_CHECK } else { " " }, sort_name(s.page, SORTS[i].0), .Sort { by: SORTS[i].0.clone() })) }
         return items
     }
+    if m.kind == "set" { return setting_choices(s, m.place) }
+    if m.kind == "sleep" {
+        for n in [15u64, 30u64, 45u64, 60u64] { items.push((" ", "$n minutes", .Sleep { minutes: n })) }
+        items.push((if s.sleep == "end" { I_CHECK } else { " " }, "End of this song", .SleepEnd))
+        if s.sleep.len() > 0 { items.push(("", "", .Nothing)); items.push((I_X, if s.sleep == "timer" { "Turn off, ${(s.sleep_left + 59) / 60} min left" } else { "Turn off" }, .Sleep { minutes: 0 })) }
+        return items
+    }
+    if m.kind == "loop" {
+        let at = m.at
+        items.push((I_REPEAT, "Loop from ${clock(at.to_u64())}", .LoopFrom { at }))
+        items.push((I_REPEAT, "Loop to ${clock(at.to_u64())}", .LoopTo { at }))
+        if s.stretch.id == s.playing_id() { items.push((I_X, "Stop looping", .LoopOff)) }
+        return items
+    }
     if m.kind == "me" {
         items.push((I_USER, if s.account.name.len() > 0 { s.account.name.clone() } else if s.signed_in { "Signed in" } else { "Not signed in" }, .MenuClose))
         items.push(("", "", .Nothing))
@@ -551,6 +585,7 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         if artist || t.album.id.len() > 0 { items.push(("", "", .Nothing)) }
         if t.album.id.len() > 0 { items.push((I_DISC, "Go to album", .Go { key: "album:${t.album.id}" })) }
         if artist { items.push((I_USER, "Go to artist", .Go { key: "artist:${t.artists[0].id}" })) }
+        if t.id == s.playing_id() { items.push((I_MOON, "Sleep timer", .MenuAt { menu: Menu { x: m.x, y: m.y, kind: "sleep" } })) }
         items.push((I_INFO, "Song info", .Info { track: t.clone() }))
     } else if m.card.kind is .Playlist { items.push((I_COPY, "Copy link", .Copy { text: "https://music.youtube.com/playlist?list=${m.card.id}" })) }
     items

@@ -11,7 +11,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
     if !(msg is .Tick) && !(msg is .Wake) { s.dirty = true }
     match move msg {
         .Wake | .Nothing => {}
-        .Tick => { s.beat += 0.033; s.fading = s.fading.saturating_sub(1) }
+        .Tick => { s.beat += if s.now && s.on("visualizer") { 0.016 } else { 0.033 }; s.fading = s.fading.saturating_sub(1) }
         .Window { w, h, scale } => { s.w = w; s.h = h; s.scale = scale }
         .Go { key } => s.go(key)
         .Press { what } => {
@@ -182,14 +182,19 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             s.queue = now; s.at = 0; s.queue_y = 0.0; s.unshuffled = []; s.save = true
             s.say_undo("Queue cleared", move u, mut c)
         }
-        .Set { what } => {
-            match what {
-                "autoplay" => { s.autoplay = !s.autoplay }
-                "moving" => { s.moving = !s.moving }
-                _ => { s.level = !s.level; s.sound.push(.Volume) }
-            }
-            s.save = true
+        .Flip { key } => { let to = if s.on(key) { "0" } else { "1" }; s.set_to(key, to) }
+        .SetTo { key, to } => s.set_to(key, to)
+        .Band { n, db } => {
+            let g = s.bands()
+            if n < g.len() { g[n] = db; s.set_to("eq_gains", bands_text(g)) }
         }
+        .SetTab { tab } => { s.set_tab = tab; s.set_find = ""; s.menu = .None; s.scroll.insert("settings", 0.0); s.glide = Glide {} }
+        .SetFind { text } => { s.set_find = text; s.scroll.insert("settings", 0.0); s.glide = Glide {} }
+        .Sleep { minutes } => { s.menu = .None; s.sleep = if minutes > 0 { "timer" } else { "" }; s.sleep_ask = .Some(minutes); s.say(if minutes > 0 { "Music stops in $minutes minutes" } else { "Sleep timer off" }, mut c) }
+        .SleepEnd => { s.menu = .None; s.sleep_ask = .Some(0); s.sleep = "end"; s.say("Music stops when this song ends", mut c) }
+        .LoopFrom { at } => { s.menu = .None; s.stretch_here(); s.stretch.begin(at); s.seek(at) }
+        .LoopTo { at } => { s.menu = .None; s.stretch_here(); s.stretch.finish(at); if s.stretch.to > 0.0 { let from = s.stretch.from; s.seek(from) } }
+        .LoopOff => { s.menu = .None; s.stretch = Stretch {} }
         .Dislike { track } => {
             s.menu = .None
             if s.likes(track.id) { s.liked.insert(track.id.clone(), false) }
@@ -377,6 +382,9 @@ fn State.do_with(mut s: State, what: str, tracks: Vec<Track>, mut c: ui.Cmds<Msg
     }
 }
 
+/// The loop belongs to the song playing: another's goes.
+priv fn State.stretch_here(mut s: State) { if s.stretch.id != s.playing_id() { s.stretch = Stretch { id: s.playing_id() } } }
+
 fn State.step_back(mut s: State) {
     let n = s.back.len()
     if n == 0 { return }
@@ -394,7 +402,8 @@ fn State.set_shuffle(mut s: State, on: bool) {
     if on == s.shuffle { return }
     s.shuffle = on
     s.save = true
-    if on { s.mix(); return }
+    if on { s.mix(); if s.on("smart_shuffle") { s.asks.push(.Radio { id: s.playing_id(), smart: true }) }; return }
+    s.unstir()
     if s.unshuffled.len() == 0 { return }
     let id = s.playing_id()
     let back = s.unshuffled.clone()
@@ -435,7 +444,8 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             next.more = page.more.clone()
             s.put_page(key, next)
         }
-        .Queue { id, tracks } => {
+        .Queue { id, tracks, smart } => {
+            if smart { if id == s.playing_id() { s.stir(tracks) }; return true }
             let have = Set.new<str>()
             for t in s.queue { let _ = have.insert(t.id.clone()) }
             if s.queue.len() == 0 && tracks.len() > 0 { s.play_list(tracks, 0, id); return true }

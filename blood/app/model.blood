@@ -18,6 +18,8 @@ pub struct Track {
     set_id: str = ""
     /// Charts: "up", "down" or "same".
     move_: str = ""
+    /// Mixed in by Smart shuffle.
+    mixed: bool = false
 }
 
 @derive(Copy, Eq, std.Json)

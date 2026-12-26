@@ -1,0 +1,310 @@
+/// Settings: one table, which the page, its search, what's kept and what's taken over from the
+/// Rust app all go by. Keys and values are the ones the Rust app saves.
+namespace ytm
+
+enum Control {
+    Toggle
+    Choice { options: Vec<(str, str)> }
+    Slide { lo: f64, hi: f64, step: f64 }
+    Bands
+    /// What the choice menu lists comes from mpv.
+    Outputs
+}
+
+struct Setting { tab: str, group: str = "", key: str, name: str, about: str = "", kind: Control = .Toggle, first: str = "0", needs: str = "" }
+
+const SET_TABS: [str; 5] = ["Playback", "Sound", "Equalizer", "Effects", "Look"]
+
+fn all_settings() -> Vec<Setting> {
+    [
+        Setting { tab: "Playback", key: "autoplay", name: "Autoplay", about: "Similar songs when the queue ends", first: "1" }
+        Setting { tab: "Playback", key: "smart_shuffle", name: "Smart shuffle", about: "Mixes in similar songs while shuffling, one after every three" }
+        Setting { tab: "Playback", key: "gapless", name: "Gapless playback", about: "No pause between songs, for albums and live sets", first: "1" }
+        Setting { tab: "Playback", key: "crossfade", name: "Crossfade songs", about: "The end of each song blends into the next" }
+        Setting { tab: "Playback", key: "crossfade_secs", name: "Crossfade length", kind: .Slide { lo: 1.0, hi: 12.0, step: 1.0 }, first: "5", needs: "crossfade" }
+        Setting { tab: "Playback", key: "crossfade_skips", name: "Crossfade when skipping", needs: "crossfade" }
+        Setting { tab: "Playback", key: "skip_silence", name: "Skip silence at the end", about: "Goes on once a song has been quiet for a few seconds" }
+        Setting { tab: "Playback", key: "resume_on_open", name: "Resume when the app opens", about: "Plays the last song on from where it stopped" }
+        Setting { tab: "Sound", key: "normalize", name: "Volume normalization", about: "Songs play at the same level", kind: .Choice { options: [("off", "Off"), ("normal", "Normal"), ("quiet", "Quiet")] }, first: "normal" }
+        Setting { tab: "Sound", key: "log_volume", name: "Logarithmic volume", about: "The slider follows how ears hear loudness", first: "1" }
+        Setting { tab: "Sound", key: "pause_fade", name: "Fade when pausing", first: "1" }
+        Setting { tab: "Sound", key: "crossfeed", name: "Headphone crossfeed", about: "Each ear hears a little of the other side, as from speakers", kind: .Choice { options: [("off", "Off"), ("light", "Light"), ("medium", "Medium"), ("strong", "Strong")] }, first: "off" }
+        Setting { tab: "Sound", key: "mono", name: "Mono audio", about: "Both channels in each ear" }
+        Setting { tab: "Sound", key: "balance", name: "Balance", kind: .Slide { lo: -100.0, hi: 100.0, step: 5.0 } }
+        Setting { tab: "Sound", key: "audio_device", name: "Play on", kind: .Outputs, first: "" }
+        Setting { tab: "Equalizer", key: "eq", name: "Equalizer" }
+        Setting { tab: "Equalizer", key: "eq_gains", name: "Bands", kind: .Bands, first: "0,0,0,0,0,0,0,0,0,0", needs: "eq" }
+        Setting { tab: "Equalizer", key: "eq_no_clip", name: "Prevent clipping", about: "Turns everything down by as much as the bands boost", first: "1", needs: "eq" }
+        Setting { tab: "Effects", key: "tempo", name: "Speed and effects", about: "Also from a button in the player bar. Back to normal each start" }
+        Setting { tab: "Effects", key: "speed", name: "Speed", kind: .Slide { lo: 0.5, hi: 2.0, step: 0.05 }, first: "1", needs: "tempo" }
+        Setting { tab: "Effects", key: "keep_pitch", name: "Keep the pitch", about: "Off, it changes with the speed, like a record", first: "1", needs: "tempo" }
+        Setting { tab: "Effects", key: "transpose", name: "Transpose", about: "In semitones, at the same speed", kind: .Slide { lo: -12.0, hi: 12.0, step: 1.0 }, needs: "tempo" }
+        Setting { tab: "Effects", key: "reverb", name: "Reverb", kind: .Slide { lo: 0.0, hi: 100.0, step: 5.0 }, needs: "tempo" }
+        Setting { tab: "Effects", key: "reverb_room", name: "Room size", kind: .Choice { options: [("room", "Room"), ("hall", "Hall"), ("big_hall", "Big hall")] }, first: "room", needs: "tempo" }
+        Setting { tab: "Look", key: "anim_bg", name: "Animated background", about: "The cover's colors drift while music plays", first: "1" }
+        Setting { tab: "Look", key: "reactive_bg", name: "Pulse with the music", about: "The background swells with the beat", first: "1", needs: "anim_bg" }
+        Setting { tab: "Look", key: "visualizer", name: "Visualizer", about: "Bars along the bottom of Now playing" }
+    ]
+}
+
+/// Not kept from run to run, as in the Rust app: music at half speed would be a surprise.
+priv fn passing(key: str) -> bool { key == "speed" || key == "transpose" || key == "reverb" }
+
+fn settings_from(kept: Vec<Link>) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for x in all_settings() { out.insert(x.key.clone(), x.first.clone()) }
+    for l in kept { if out.lookup(l.name) is .Some(_) { out.insert(l.name.clone(), l.id.clone()) } }
+    out
+}
+
+/// The ones that aren't as they come.
+fn settings_kept(set: Map<str, str>) -> Vec<Link> {
+    let out: Vec<Link> = []
+    for x in all_settings() { let now = set.get(x.key) ?? ""; if now != x.first && !passing(x.key) { out.push(Link { name: x.key.clone(), id: now }) } }
+    out
+}
+
+test "only settings that were changed are kept, and one that's gone is dropped" {
+    let set = settings_from([Link { name: "eq", id: "1" }, Link { name: "speed", id: "2" }, Link { name: "long gone", id: "1" }, Link { name: "gapless", id: "1" }])
+    assert settings_kept(set) == [Link { name: "eq", id: "1" }]
+}
+
+test "what an older version kept is still read" {
+    let p = std.json.decode<Prefs>("{\"volume\":0.5,\"moving\":true,\"level\":false,\"queue\":[{\"id\":\"a\"}]}") ?? Prefs {}
+    assert p.volume == 0.5 && p.queue.len() == 1
+}
+
+fn State.setting(s: State, key: str) -> str { s.set.get(key) ?? "" }
+fn State.on(s: State, key: str) -> bool { s.set.get_view(key) is .Some(v) && v == "1" }
+fn State.num(s: State, key: str) -> f64 { std.num.parse_f64(s.set.get(key) ?? "") ?? 0.0 }
+fn State.bands(s: State) -> Vec<f32> {
+    let out: Vec<f32> = [(std.num.parse_f64(x) ?? 0.0).to_f32() for x in s.setting("eq_gains").split(",")]
+    while out.len() < 10 { out.push(0.0) }
+    out
+}
+fn bands_text(g: Vec<f32>) -> str { let out: str = ""; for i in 0..g.len() { if i > 0 { out.push(",") }; out.push("${g[i]}") }; out }
+
+fn State.set_to(mut s: State, key: str, to: str) {
+    s.menu = .None
+    if s.setting(key) == to { return }
+    s.set.insert(key.clone(), to.clone())
+    s.tuned = true
+    s.save = true
+    if key == "smart_shuffle" { if to == "1" { if s.shuffle { s.asks.push(.Radio { id: s.playing_id(), smart: true }) } } else { s.unstir() } }
+}
+
+/// The equalizer's ready-made curves.
+const PRESETS: [(str, str); 10] = [
+    ("Flat", "0,0,0,0,0,0,0,0,0,0"), ("Bass boost", "6,5,4,2,0.5,0,0,0,0,0"), ("Treble boost", "0,0,0,0,0,0.5,2,4,5,6"), ("Vocal", "-2,-2,-1,0,2,3,3,2,0,-1")
+    ("Rock", "4,3,2,0,-1,-1,1,2,3,4"), ("Pop", "-1,1,2,3,2,0,-1,-1,1,1"), ("Electronic", "5,4,1,0,-2,0,1,2,4,5"), ("Acoustic", "3,3,2,1,1,1,2,3,2,2")
+    ("Classical", "3,2,1,0,0,0,-1,1,2,3"), ("Late night", "5,4,2,0,0,0,0,1,3,4")
+]
+priv fn same_bands(a: Vec<f32>, text: str) -> bool {
+    let i: u64 = 0
+    for x in text.split(",") { if i >= a.len() || a[i] != (std.num.parse_f64(x) ?? 0.0).to_f32() { return false }; i += 1 }
+    true
+}
+fn preset_name(g: Vec<f32>) -> str { for (name, text) in PRESETS { if same_bands(g, text) { return name.clone() } }; "Custom" }
+
+/// The settings on show: a tab's, or every one that has all the words looked for.
+fn settings_shown(s: State) -> Vec<Setting> {
+    let words = std.text.lower(s.set_find.trim())
+    let out: Vec<Setting> = []
+    for x in all_settings() {
+        if words.len() == 0 { if x.tab == s.set_tab { out.push(x.clone()) }; continue }
+        let text = std.text.lower("${x.tab} ${x.name} ${x.about}")
+        let all = true
+        for w in words.split(" ") { if !text.contains(w) { all = false } }
+        if all { out.push(x.clone()) }
+    }
+    out
+}
+
+fn setting_h(x: Setting) -> f32 { if x.kind is .Bands { 270.0 } else { 62.0 } }
+
+/// A setting's value as it's read.
+fn value_text(key: str, x: f64) -> str {
+    let n = (if x < 0.0 { -x } else { x } * 100.0 + 0.5).to_u64()
+    let plain = if n % 100 == 0 { "${n / 100}" } else if n % 10 == 0 { "${n / 100}.${n / 10 % 10}" } else { "${n / 100}.${n / 10 % 10}${n % 10}" }
+    match key {
+        "speed" => "$plain×"
+        "transpose" => if n == 0 { "0" } else if x > 0.0 { "+$plain" } else { "−$plain" }
+        "reverb" => if n == 0 { "Off" } else { "$plain%" }
+        "balance" => if n == 0 { "Center" } else if x < 0.0 { "$plain% left" } else { "$plain% right" }
+        "crossfade_secs" => "$plain s"
+        "band" => if n == 0 { "0 dB" } else if x > 0.0 { "+$plain dB" } else { "−$plain dB" }
+        _ => plain
+    }
+}
+
+test "values read as a person would write them" {
+    assert value_text("speed", 1.25) == "1.25×"
+    assert value_text("speed", 1.5) == "1.5×"
+    assert value_text("transpose", -3.0) == "−3"
+    assert value_text("balance", -30.0) == "30% left"
+}
+
+/// A slider's value at `x` of the way along, on its steps.
+priv fn snapped(lo: f64, hi: f64, step: f64, x: f32) -> str {
+    let n = (between(x, 0.0, 1.0).to_f64() * (hi - lo) / step + 0.5).to_u64()
+    let k = ((lo + n.to_f64() * step) * 100.0 + (if lo + n.to_f64() * step < 0.0 { -0.5 } else { 0.5 })).to_i64()
+    "${k.to_f64() / 100.0}"
+}
+
+/// `over`: in a sheet or a menu, over the page.
+fn setting(mut v: ui.View<Msg>, s: State, x: Setting, w: f32, over: bool) {
+    if x.kind is .Bands { bands_view(mut v, s, w); return }
+    let works = x.needs.len() == 0 || s.on(x.needs)
+    let row = v.style(ui.Style { overlay: over, radius: 10.0, hover_bg: .Some(glass(0.05)), opacity: if works { 1.0 } else { 0.4 } })
+    let side: f32 = match x.kind { .Toggle => 60.0, .Slide { .. } => between(w * 0.5, 170.0, 300.0), _ => 180.0 }
+    v.row("s", ui.Box { w: pt(w), h: pt(56.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), style: row }) { v =>
+        v.col("n", ui.Box { w: pt(w - side - 34.0), gap: 1.0 }) { v =>
+            over_line(mut v, "t", x.name, SEMI, 14.5, ink(TEXT), w - side - 34.0, over)
+            if x.about.len() > 0 { over_line(mut v, "a", x.about, REGULAR, 13.0, ink(DIM), w - side - 34.0, over) }
+        }
+        match x.kind {
+            .Toggle => switch(mut v, s, s.on(x.key), over)
+            .Slide { lo, hi, step } => slider(mut v, s, x, side, lo, hi, step, over)
+            .Choice { options } => { let now = s.setting(x.key); let name = now.clone(); for (key, label) in options { if key == now { name = label.clone() } }; drop(mut v, x.key, name, over) }
+            _ => { let name = "System default"; for (key, label) in s.outputs { if key == s.setting(x.key) && key.len() > 0 { name = label.clone() } }; drop(mut v, x.key, name, over) }
+        }
+    }
+    if x.kind is .Toggle { v.on_click(if works { .Flip { key: x.key.clone() } } else { .Nothing }) }
+}
+
+priv fn over_line(mut v: ui.View<Msg>, key: str, text: str, face: u8, size: f32, color: ui.Color, w: f32, over: bool) {
+    let f = font(face_for(text, face), size)
+    let shown = cut(mut v, text, f, w)
+    v.text_box(key, shown, pt(w), pt(ceil(size * 1.4)), v.style(ui.Style { overlay: over, font: f, color: .Some(color) }))
+}
+
+fn switch(mut v: ui.View<Msg>, s: State, on: bool, over: bool) {
+    let k = v.spring("k", if on { 1.0 } else { 0.0 }, motion.SWIFT)
+    let track = v.style(ui.Style { overlay: over, corners: .Capsule, bg: .Some(ui.Color.mix_srgb(glass(0.16), ink(s.accent), k)) })
+    let knob = v.style(ui.Style { overlay: over, corners: .Circle, bg: .Some(glass(1.0)) })
+    v.row("w", ui.Box { w: pt(40.0), h: pt(24.0), align: .Center, pad: ui.Insets { left: 3.0 + 16.0 * k, top: 0.0, right: 0.0, bottom: 0.0 }, style: track }) { v => v.rect("k", ui.Box { w: pt(18.0), h: pt(18.0), style: knob }) }
+}
+
+/// A button that opens a setting's choices.
+priv fn drop(mut v: ui.View<Msg>, key: str, name: str, over: bool) {
+    let st = v.style(ui.Style { overlay: over, radius: 9.0, bg: .Some(glass(0.08)), hover_bg: .Some(glass(0.14)), pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let mark = v.style(ui.Style { overlay: over, font: font(ICONS, 15.0), color: .Some(ink(DIM)) })
+    v.row("drop", ui.Box { w: pt(180.0), h: pt(34.0), align: .Center, justify: .SpaceBetween, style: st }) { v =>
+        over_line(mut v, "t", name, MEDIUM, 13.5, ink(TEXT), 136.0, over)
+        v.text("i", I_DOWN, mark)
+    }
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuAt { menu: Menu { x: e.rect.x + e.rect.w - 260.0, y: e.rect.y + 38.0, kind: "set", place: key.clone() } }), _ => .Pass } }
+}
+
+fn slider(mut v: ui.View<Msg>, s: State, x: Setting, w: f32, lo: f64, hi: f64, step: f64, over: bool) {
+    let now = s.num(x.key)
+    let bar = w - 84.0
+    let at = v.spring("at", ((now - lo) / (hi - lo)).to_f32(), motion.INSTANT)
+    // Filled from where it does nothing.
+    let zero = ((between((std.num.parse_f64(x.first) ?? 0.0).to_f32(), lo.to_f32(), hi.to_f32()).to_f64() - lo) / (hi - lo)).to_f32()
+    if x.key == "crossfade_secs" { zero = 0.0 }
+    let (a, b) = if at < zero { (at, zero) } else { (zero, at) }
+    let back = v.style(ui.Style { overlay: over, bg: .Some(glass(0.16)), radius: 2.0 })
+    let fill = v.style(ui.Style { overlay: over, bg: .Some(ink(s.accent)), radius: 2.0 })
+    let knob = v.style(ui.Style { overlay: over, bg: .Some(glass(1.0)), corners: .Circle })
+    let num = v.style(ui.Style { overlay: over, font: ui.Font { tabular_digits: true, ..font(REGULAR, 13.0) }, color: .Some(ink(DIM)), text_align: .Some(.Right) })
+    v.row("slide", ui.Box { w: pt(w), h: pt(34.0), align: .Center }) { v =>
+        v.text_box("num", value_text(x.key, now), pt(74.0), pt(18.0), num)
+        v.spacer("g", pt(10.0), pt(1.0))
+        v.stack("bar", ui.Box { w: pt(bar), h: pt(34.0), style: v.style(ui.Style { overlay: over }) }) { v =>
+            v.row("b", ui.Box { w: pt(bar), h: pt(34.0), align: .Center }) { v => v.rect("r", ui.Box { w: pt(bar), h: pt(4.0), style: back }) }
+            v.row("f", ui.Box { w: pt(bar), h: pt(34.0), align: .Center, pad: ui.Insets { left: bar * a, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(bar * (b - a)), h: pt(4.0), style: fill }) }
+            v.row("k", ui.Box { w: pt(bar), h: pt(34.0), align: .Center, pad: ui.Insets { left: between(bar * at - 7.0, 0.0, bar - 14.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(14.0), h: pt(14.0), style: knob }) }
+        }
+        v.on_drag { e => match e.kind { .Cancel => .None, _ => .Some(.SetTo { key: x.key.clone(), to: snapped(lo, hi, step, e.ratio_x()) }) } }
+        // The right button puts it back.
+        v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.SetTo { key: x.key.clone(), to: x.first.clone() }), _ => .Pass } }
+    }
+}
+
+priv const HZ: [str; 10] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+
+/// The equalizer's bands, over the curve they make together, and its presets.
+priv fn bands_view(mut v: ui.View<Msg>, s: State, w: f32) {
+    let g = s.bands()
+    let on = s.on("eq")
+    let whole = v.style(ui.Style { opacity: if on { 1.0 } else { 0.4 } })
+    let (gutter, tall): (f32, f32) = (36.0, 160.0)
+    let one = (w - gutter - 12.0) / 10.0
+    let name = preset_name(g)
+    let area = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(s.accent, 0.10)) })
+    let rail = v.style(ui.Style { bg: .Some(glass(0.14)), radius: 2.0 })
+    let fill = v.style(ui.Style { bg: .Some(ink(s.accent)), radius: 2.0 })
+    let knob = v.style(ui.Style { bg: .Some(glass(1.0)), corners: .Circle })
+    let mark = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(REGULAR, 11.5) }, color: .Some(ink(DIM)), text_align: .Some(.Center) })
+    v.col("eq", ui.Box { w: pt(w), h: pt(262.0), pad: ui.Insets { left: 12.0, top: 8.0, right: 0.0, bottom: 0.0 }, style: whole }) { v =>
+        v.row("top", ui.Box { w: pt(w - 24.0), h: pt(42.0), align: .Center, justify: .SpaceBetween }) { v => line(mut v, "t", "Preset", SEMI, 14.5, ink(TEXT), 200.0); drop(mut v, "eq_gains", name, false) }
+        v.stack("graph", ui.Box { w: pt(w - 12.0), h: pt(tall + 48.0) }) { v =>
+            for (k, text) in [(0u64, "+12"), (1u64, "0"), (2u64, "−12")] { v.col_at("db", k, ui.Box { h: pt(30.0 + tall * 0.5 * k.to_f32()), justify: .End }) { v => v.text_box("t", text, pt(28.0), pt(16.0), mark) } }
+            // The curve, as the area between it and level: evenly spaced across the bands' octaves.
+            let n = s.curve.len()
+            if on && n > 1 {
+                let step = one * 9.0 / (n - 1).to_f32()
+                v.row("curve", ui.Box { w: pt(w - 12.0), h: pt(tall + 48.0), pad: ui.Insets { left: gutter + one * 0.5, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                    for i in 0..n {
+                        let up = between(s.curve[i], -13.0, 13.0) / 12.0 * tall * 0.5
+                        v.col_at("c", i, ui.Box { w: pt(step), h: pt(tall + 48.0), pad: ui.Insets { left: 0.0, top: 22.0 + tall * 0.5 - max0(up), right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(step), h: pt(if up < 0.0 { -up } else { up }), style: area }) }
+                    }
+                }
+            }
+            v.row("bands", ui.Box { w: pt(w - 12.0), h: pt(tall + 48.0), pad: ui.Insets { left: gutter, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                for i in 0..10 {
+                    v.stack_at("band", i, ui.Box { w: pt(one), h: pt(tall + 48.0) }) { v =>
+                        let y = v.spring("y", (12.0 - g[i]) / 24.0, motion.INSTANT) * tall
+                        let mid = tall * 0.5
+                        let (a, b) = if y < mid { (y, mid) } else { (mid, y) }
+                        let show = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(SEMI, 11.5) }, color: .Some(ink(TEXT)), text_align: .Some(.Center), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+                        if on { v.text_box("val", value_text("band", g[i].to_f64()), pt(one), pt(16.0), show) }
+                        v.col("rail", ui.Box { w: pt(one), h: pt(tall + 48.0), align: .Center, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(4.0), h: pt(tall), style: rail }) }
+                        v.col("fill", ui.Box { w: pt(one), h: pt(tall + 48.0), align: .Center, pad: ui.Insets { left: 0.0, top: 22.0 + a, right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(4.0), h: pt(b - a), style: fill }) }
+                        v.col("knob", ui.Box { w: pt(one), h: pt(tall + 48.0), align: .Center, pad: ui.Insets { left: 0.0, top: 22.0 + y - 7.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(14.0), h: pt(14.0), style: knob }) }
+                        v.col("hz", ui.Box { w: pt(one), h: pt(tall + 48.0), align: .Center, justify: .End }) { v => v.text_box("t", HZ[i], pt(one), pt(16.0), mark) }
+                    }
+                    if !on { continue }
+                    v.on_drag { e =>
+                        // On half decibels.
+                        let db = ((between(12.0 - (e.y - e.rect.y - 22.0) / tall * 24.0, -12.0, 12.0) + 12.0) * 2.0 + 0.5).to_u64().to_f32() / 2.0 - 12.0
+                        if e.kind is .Cancel { .None } else { .Some(.Band { n: i, db }) }
+                    }
+                    v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.Band { n: i, db: 0.0 }), .Wheel { dy, .. } => .Send(.Scroll { dy, t: e.time_ns }), _ => .Pass } }
+                }
+            }
+        }
+    }
+}
+
+/// The settings page's search box and its tabs.
+fn settings_tabs(mut v: ui.View<Msg>, s: State, w: f32) {
+    v.row("tabs", ui.Box { w: pt(w), gap: 8.0, h: pt(40.0), align: .Center }) { v =>
+        for t in SET_TABS { pill(mut v, t, t, s.set_tab == t && s.set_find.len() == 0, .SetTab { tab: t.clone() }) }
+    }
+}
+
+fn settings_find(mut v: ui.View<Msg>, s: State) {
+    let bg = v.style(ui.Style { bg: .Some(glass(0.09)), hover_bg: .Some(glass(0.12)), corners: .Capsule, pad: ui.Insets.xy(13.0, 0.0) })
+    let st = v.style(ui.Style { font: font(REGULAR, 14.0), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
+    v.row("find", ui.Box { w: pt(230.0), h: pt(38.0), align: .Center, gap: 8.0, style: bg }) { v =>
+        glyph(mut v, "i", I_SEARCH, 16.0, 15.0, ink(DIM))
+        v.field("q", "Search settings", s.set_find, ui.FieldSpec { w: pt(if s.set_find.len() > 0 { 148.0 } else { 178.0 }), h: pt(22.0), style: st }) { move t => .SetFind { text: move t } }
+        v.on_key(.Escape, ui.Mods {}, .SetFind { text: "" })
+        if s.set_find.len() > 0 { button(mut v, "x", I_X, 26.0, 14.0, ink(DIM), .SetFind { text: "" }) }
+    }
+}
+
+/// What a setting's menu lists.
+fn setting_choices(s: State, key: str) -> Vec<(str, str, Msg)> {
+    let out: Vec<(str, str, Msg)> = []
+    if key == "eq_gains" { let g = s.bands(); for (name, text) in PRESETS { out.push((if same_bands(g, text) { I_CHECK } else { " " }, name.clone(), .SetTo { key: key.clone(), to: text.clone() })) }; return out }
+    let now = s.setting(key)
+    for x in all_settings() {
+        if x.key != key { continue }
+        let options: Vec<(str, str)> = match x.kind { .Choice { options } => options.clone(), _ => s.outputs.clone() }
+        for (to, name) in options { out.push((if to == now { I_CHECK } else { " " }, name.clone(), .SetTo { key: key.clone(), to: to.clone() })) }
+    }
+    out
+}

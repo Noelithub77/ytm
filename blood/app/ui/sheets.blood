@@ -173,7 +173,7 @@ fn sheet_view(mut v: ui.View<Msg>, s: State) {
     if kind.len() == 0 { return }
     let full = v.style(ui.Style { overlay: true, blocks_input: true })
     let dim = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(shade(if kind == "palette" { 0.45 } else { 0.55 })), fade_enter: true, fade_exit: true })
-    let w = between(if kind == "palette" { 560.0 } else { 440.0 }, 200.0, s.w - 32.0)
+    let w = between(if kind == "palette" { 560.0 } else if kind == "tempo" { 540.0 } else { 440.0 }, 200.0, s.w - 32.0)
     let pad: f32 = if kind == "palette" { 8.0 } else { 26.0 }
     let card = v.style(ui.Style { overlay: true, bg: .Some(ink(MENU)), radius: 18.0, border_w: 1.0, border: .Some(glass(0.08)), pad: ui.Insets.all(pad), shadow_blur: 50.0, shadow_dy: 18.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true, enter_dy: 10.0 })
     v.stack("sheet", ui.Box { w: pt(s.w), h: pt(s.h), style: full }) { v =>
@@ -189,10 +189,14 @@ fn sheet_view(mut v: ui.View<Msg>, s: State) {
 
 priv fn sheet_body(mut v: ui.View<Msg>, s: State, w: f32) {
     let sh = s.sheet
-    let title = match sh.kind { "add" => "Add to playlist", "new" => "New playlist", "edit" => "Edit playlist", "delete" => "Delete playlist?", "info" => "Song info", "dupes" => "Already in the playlist", "about" => sh.name, _ => "" }
+    let title = match sh.kind { "add" => "Add to playlist", "new" => "New playlist", "edit" => "Edit playlist", "delete" => "Delete playlist?", "info" => "Song info", "dupes" => "Already in the playlist", "about" => sh.name, "tempo" => "Speed and effects", _ => "" }
     if title.len() > 0 { v.col("title", ui.Box { w: pt(w), h: pt(46.0) }) { v => line(mut v, "t", title, HEAVY, 22.0, ink(TEXT), w) } }
     match sh.kind {
         "palette" => palette_view(mut v, s, w)
+        "tempo" => {
+            let all = all_settings()
+            for i in 0..all.len() { if all[i].needs == "tempo" { v.col_at("set", i, ui.Box { w: pt(w), h: pt(60.0) }) { v => setting(mut v, s, all[i], w, true) } } }
+        }
         "add" => add_view(mut v, s, w)
         "new" => {
             label(mut v, "l1", "Name", w)

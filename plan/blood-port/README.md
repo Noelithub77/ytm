@@ -11,9 +11,8 @@ Goal: the Rust app's interface and behaviour in Blood, with a faster interface a
 ## Not ported yet
 
 - Mini player, downloads, playlist transfer
-- Equalizer, tempo, crossfade, visualizer and sound-reactive background
 - Song or video switch, casting, Listen together, recognizing songs
-- Themes, most settings, lyrics romanization and translation, scrobbling, Discord
+- Themes, the settings of what isn't here yet, lyrics romanization and translation, scrobbling, Discord
 - The mouse's back button, which the toolkit doesn't report
 
 ## Not tested against the account

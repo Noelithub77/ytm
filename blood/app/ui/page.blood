@@ -71,7 +71,11 @@ fn page_rows(s: State, z: Sizes) -> Vec<Row> {
     add(mut out, mut y, .Gap, 8.0)
     if key == "settings" {
         add(mut out, mut y, .Heading { n: 4 }, 62.0)
-        for i in 0..SETTINGS.len() { add(mut out, mut y, .Setting { n: i }, 64.0) }
+        add(mut out, mut y, .Tabs { n: 2 }, 58.0)
+        let shown = settings_shown(s)
+        for i in 0..shown.len() { add(mut out, mut y, .Setting { n: i }, setting_h(shown[i])) }
+        if shown.len() == 0 { add(mut out, mut y, .Note, 80.0) }
+        add(mut out, mut y, .Gap, 32.0)
         return out
     }
     if key == "charts" {
@@ -192,12 +196,13 @@ fn row_view(mut v: ui.View<Msg>, s: State, z: Sizes, r: Row) {
     match r.kind {
         .Gap => {}
         .Heading { n } => v.row("h", ui.Box { h: pt(r.h), align: .Center }) { v =>
-            line(mut v, "t", heading(n), HEAVY, if n == 3 { 24.0 } else { 34.0 }, ink(TEXT), if n == 1 { 170.0 } else { z.w })
+            line(mut v, "t", heading(n), HEAVY, if n == 3 { 24.0 } else { 34.0 }, ink(TEXT), if n == 1 || n == 4 { 170.0 } else { z.w })
+            if n == 4 { v.space(); settings_find(mut v, s) }
             if n == 1 { v.space(); find_bar(mut v, s, z.w - 180.0) }
         }
         .Title { shelf } => shelf_title(mut v, s, z, shelf, r.h)
         .Head => page_head(mut v, s, z)
-        .Tabs { n } => tabs(mut v, s, n)
+        .Tabs { n } => if n == 2 { settings_tabs(mut v, s, z.w) } else { tabs(mut v, s, n) }
         .Dials { row } => dial_row(mut v, s, z, row)
         .Cards { shelf } => cards(mut v, s, z, shelf, s.along.get("${s.page}/$shelf") ?? 0, true)
         .Grid { shelf, row } => cards(mut v, s, z, shelf, row * z.cards, false)
@@ -208,10 +213,10 @@ fn row_view(mut v: ui.View<Msg>, s: State, z: Sizes, r: Row) {
         .ChartHead => chart_head(mut v, s, z)
         .ChartHead2 => chart_title(mut v, s, "w", "Top Global", false, z.w)
         .Chart { ix, both, world } => chart_row(mut v, s, z, ix, both, world)
-        .Setting { n } => setting(mut v, s, z, n)
+        .Setting { n } => { let shown = settings_shown(s); if n < shown.len() { setting(mut v, s, shown[n], if z.w > 700.0 { 700.0 } else { z.w }, false) } }
         .Wait { n } => wait_row(mut v, n)
         .Note => {
-            let why = s.failed.get(s.page) ?? (if s.shown.on || s.page.starts_with("search") { "Nothing found." } else { "Nothing here yet." })
+            let why = s.failed.get(s.page) ?? (if s.shown.on || s.page.starts_with("search") || s.page == "settings" { "Nothing found." } else { "Nothing here yet." })
             v.col("n", ui.Box { h: pt(r.h), justify: .Center }) { v => line(mut v, "t", why, MEDIUM, 14.0, ink(DIM), z.w) }
         }
     }
@@ -441,30 +446,6 @@ fn chart_head(mut v: ui.View<Msg>, s: State, z: Sizes) {
         chart_title(mut v, s, "a", name, s.country != "US", half + 48.0)
         chart_title(mut v, s, "b", "Top Global", false, half)
     }
-}
-
-/// The few settings this app has of its own; the sign-in is the Rust app's.
-const SETTINGS: [(str, str, str); 3] = [
-    ("autoplay", "Autoplay", "Similar songs after the queue ends"), ("level", "Normalize volume", "Loud songs are turned down to YouTube's level")
-    ("moving", "Moving background", "The playing cover's colors drift while music plays")
-]
-
-fn setting(mut v: ui.View<Msg>, s: State, z: Sizes, n: u64) {
-    let (key, name, about) = SETTINGS[n]
-    let on = match key { "autoplay" => s.autoplay, "level" => s.level, _ => s.moving }
-    let w = if z.w > 640.0 { 640.0 } else { z.w }
-    let k = v.spring("k", if on { 1.0 } else { 0.0 }, motion.SWIFT)
-    let row = v.style(ui.Style { radius: 10.0, hover_bg: .Some(glass(0.05)) })
-    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.mix_srgb(glass(0.16), ink(s.accent), k)) })
-    let knob = v.style(ui.Style { corners: .Circle, bg: .Some(glass(1.0)) })
-    v.row("s", ui.Box { w: pt(w), h: pt(58.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), style: row }) { v =>
-        v.col("n", ui.Box { w: pt(w - 90.0), gap: 1.0 }) { v =>
-            line(mut v, "t", name, SEMI, 14.5, ink(TEXT), w - 90.0)
-            line(mut v, "a", about, REGULAR, 13.0, ink(DIM), w - 90.0)
-        }
-        v.row("w", ui.Box { w: pt(40.0), h: pt(24.0), align: .Center, pad: ui.Insets { left: 3.0 + 16.0 * k, top: 0.0, right: 0.0, bottom: 0.0 }, style: track }) { v => v.rect("k", ui.Box { w: pt(18.0), h: pt(18.0), style: knob }) }
-    }
-    v.on_click(.Set { what: key.clone() })
 }
 
 fn country_name(code: str) -> str { match code { "IN" => "India", "US" => "United States", "GB" => "United Kingdom", "CA" => "Canada", "AU" => "Australia", "DE" => "Germany", "FR" => "France", "JP" => "Japan", _ => code.clone() } }

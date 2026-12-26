@@ -15,7 +15,8 @@ typedef float Px[3];
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static Px art[2][N * N];
 static float bright[2];
-static double changed, moved, last;
+static double changed, moved, last, beat_at;
+static float beat;
 static int serial;
 // Each piece as last drawn: the cover's number, and where it was.
 static struct { int serial; float at[5]; } drawn[5] = { { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } }, { -1, { 0 } } };
@@ -178,7 +179,9 @@ int32_t ytmh_sky(uint8_t *out, size_t n, uint32_t w, uint32_t h, int32_t moving,
     // The pane's dark is laid over in linear light, as the GPU would.
     float pane = powf(1 - at[4], 1 / 2.2f);
     float b = bright[0] + (bright[1] - bright[0]) * blend, dim = shown_dim(b, full ? 0.85f : 0.5f);
-    float scale = full ? 1.2f : 1.0f, strength = full ? 1.0f : 0.9f, sat = full ? 1.5f : 1.35f;
+    // The same for all the pieces of a frame, or they'd come apart at the edges.
+    if (t - beat_at > 0.01) { float to = moving ? dsp_pulse() : 0; beat += (to - beat) * (to > beat ? 0.5f : 0.2f); beat_at = t; }
+    float scale = (full ? 1.2f : 1.0f) + beat * (full ? 0.12f : 0.08f), strength = full ? 1.0f : 0.9f, sat = full ? 1.5f : 1.35f;
     float from = full ? 0.18f : 0.12f, to = full ? 0.42f : 0.55f, s = (float)moved * 0.05f;
     enum { GX = 20, GY = 12 };
     // The warp changes slowly across the picture: worked out at a few points and joined.

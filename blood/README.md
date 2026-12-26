@@ -10,6 +10,7 @@ The same app as the Rust one beside it, written in [Blood](https://github.com/an
 | `./chk` | Type-checks, in about 6 seconds |
 | `./build.sh` | Builds `target/ytm-blood` |
 | `cd app && blood test` | Runs the tests |
+| `host/tests/run.sh` | Checks the equalizer, limiter and the rest of the sound against what they should measure |
 | `./shoot DIR STEP...` | Runs it offscreen, silent and read-only, with `DIR` as its data folder |
 
 `./shoot DIR wait:300 go:liked wait:2000 shot:/tmp/a.png` takes a picture. `time:500` scrolls that many frames and prints what each took, the GPU's time included (`YTM_W=2560 YTM_H=1440` for the size). `click:X,Y`, `drag:X,Y,TOX,TOY` with `up:X,Y`, `key:CODE,MODS` and `type:WORDS` act as the pointer and keyboard do. The other steps are in `app/ui/main.blood`. In a window, `YTM_TRACE=1` prints each frame of a scroll.
@@ -22,6 +23,12 @@ The same app as the Rust one beside it, written in [Blood](https://github.com/an
 | `app/` | YouTube's requests and answers (`worker`, `session`, `parse`), and the Rust app's settings (`import`) |
 | `host/` | The C side, `libytmhost.so`: libcurl, libmpv, libsecret, SQLite, D-Bus, the now-playing socket, pictures and the moving background. Rebuilt only when a file here changes |
 | `cc` | The compiler Blood calls: clang with the system libraries added |
+
+## Sound
+
+mpv decodes and plays; everything between (the song's level, equalizer, crossfeed, balance, reverb, crossfade ramps, limiter, what the visualizer hears) is one filter in `host/dsp.c`. mpv loads `libytmhost.so` itself as a LADSPA plugin, so both are the same copy in memory and a setting is a number written there. There are two mpv players, for crossfades; a gapless next song is queued in the one playing.
+
+Settings are one table in `app/ui/settings.blood`, with the Rust app's own keys and values. A new row there is enough for the page, its search, saving and the import.
 
 ## Keeping it smooth
 

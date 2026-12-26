@@ -5,16 +5,17 @@ namespace ytm
 @derive(Copy, Eq)
 enum Repeat { Off, All, One }
 
-@derive(Copy)
 enum Sound {
+    Play { url: str, fade: f64 }
     Pause { on: bool }
     Seek { to: f64 }
     Volume
 }
 
 /// A song's or card's right-click menu, open at a point.
-/// `kind`: "" for a song or a card, "sort", "list" for the page's own, or "me" for the account.
-struct Menu { x: f32, y: f32, kind: str = "", track: Track = Track {}, card: Card = Card {}, song: bool = false, dial: bool = false, place: str = "", row: u64 = 0 }
+/// `kind`: "" for a song or a card, "sort", "list" for the page's own, "me" for
+/// the account, "set" for a setting's choices, "sleep", or "loop" for a point of the seek line.
+struct Menu { x: f32, y: f32, kind: str = "", track: Track = Track {}, card: Card = Card {}, song: bool = false, dial: bool = false, place: str = "", row: u64 = 0, at: f64 = 0.0 }
 
 struct Pic { image: Option<ui.ImageId> = .None, px: u32 = 0, asked: u32 = 0, used: u64 = 0 }
 
@@ -31,9 +32,9 @@ struct Prefs {
     queue: Vec<Track> = []
     at: u64 = 0
     pos: f64 = 0.0
-    autoplay: bool = true
-    moving: bool = true
-    level: bool = true
+    /// Settings that aren't as they come (settings.blood), and which of the Rust app's were read.
+    set: Vec<Link> = []
+    imported: u32 = 0
     /// Each list's sort, by its page.
     sorts: Vec<Link> = []
     side_set: f32 = SIDE_W
@@ -133,9 +134,26 @@ struct State {
     /// Whether anything but time passed since the last turn.
     dirty: bool = true
     turn: u64 = 0
-    autoplay: bool = true
-    moving: bool = true
-    level: bool = true
+    /// Every setting's value, by its key (settings.blood).
+    set: Map<str, str>
+    set_tab: str = "Playback"
+    set_find: str = ""
+    outputs: Vec<(str, str)> = []
+    /// The curve the equalizer's bands make, in dB.
+    curve: Vec<f32> = []
+
+    // Sound (sound.blood).
+    /// The last generation given out: each time a song starts it has one of its own.
+    made: u64 = 0
+    ahead: Ahead = Ahead {}
+    stretch: Stretch = Stretch {}
+    /// Whether the sound's settings changed.
+    tuned: bool = true
+    /// "timer", "end" for this song's end, or off.
+    sleep: str = ""
+    sleep_ask: Option<u64> = .None
+    sleep_left: u64 = 0
+    bars: Vec<f32> = []
 
     // Lists (lists.blood).
     find: str = ""
@@ -204,7 +222,18 @@ enum Msg {
     QueueJump { ix: u64 }
     QueueRemove { ix: u64 }
     QueueClear
-    Set { what: str }
+    /// Gives a setting a value; a toggle's turns it over.
+    SetTo { key: str, to: str }
+    Flip { key: str }
+    Band { n: u64, db: f32 }
+    SetTab { tab: str }
+    SetFind { text: str }
+    /// 0 calls the sleep timer off.
+    Sleep { minutes: u64 }
+    SleepEnd
+    LoopFrom { at: f64 }
+    LoopTo { at: f64 }
+    LoopOff
     Dislike { track: Track }
     /// Opens the list of playlists to add songs to.
     AddTo { tracks: Vec<Track> }
@@ -300,7 +329,7 @@ fn State.new(p: Prefs) -> State {
         repeat: if p.repeat == 1 { .All } else if p.repeat == 2 { .One } else { .Off }
         queue_open: p.queue_open, rail: p.rail
         dial_order: p.dial_order.clone(), country: p.country.clone()
-        autoplay: p.autoplay, moving: p.moving, level: p.level
+        set: settings_from(p.set)
         sorts: p.sorts.clone(), side_set: between(p.side_set, 200.0, 420.0), queue_set: between(p.queue_set, 280.0, 560.0)
     }
 }
@@ -312,7 +341,7 @@ fn State.prefs(s: State) -> Prefs {
         queue_open: s.queue_open, rail: s.rail
         dial_order: s.dial_order.clone(), country: s.country.clone()
         queue: s.queue.clone(), at: s.at, pos: s.position()
-        autoplay: s.autoplay, moving: s.moving, level: s.level
+        set: settings_kept(s.set), imported: 2
         sorts: s.sorts.clone(), side_set: s.side_set, queue_set: s.queue_set
     }
 }
@@ -384,30 +413,8 @@ fn State.lyrics_home(mut s: State) {
     s.lyrics_y = 0.0
 }
 
-/// Starts the queue's current song.
-fn State.start(mut s: State) {
-    if s.at >= s.queue.len() { s.playing = false; return }
-    let t = s.queue[s.at].clone()
-    s.generation += 1
-    s.playing = true
-    s.loaded = false
-    s.start_at = 0.0
-    s.fallback = 0
-    s.seeking = .None
-    s.goal = .None
-    s.sound.push(.Pause { on: true })
-    s.lyrics = Lyrics { id: t.id.clone() }
-    s.lyrics_state = "loading"
-    s.lyrics_home()
-    s.asks.push(.Stream { id: t.id.clone(), generation: s.generation })
-    s.asks.push(.Lyrics { track: t.clone() })
-    if s.autoplay && s.at + 2 >= s.queue.len() && s.repeat is .Off { s.asks.push(.Radio { id: t.id.clone() }) }
-    s.follow()
-    s.save = true
-}
-
 /// Keeps the playing song in view in the queue.
-priv fn State.follow(mut s: State) {
+fn State.follow(mut s: State) {
     let to = s.at.to_f32() * QUEUE_ROW
     s.queue_glide = Glide { left: s.queue_glide.left + to - s.queue_y }
     s.queue_y = to
@@ -434,14 +441,6 @@ fn State.mix(mut s: State) {
         let j = s.at + 1 + (seed / 65536) % span
         s.queue.swap(i, j)
     }
-}
-
-fn State.next(mut s: State, by_hand: bool) {
-    if s.queue.len() == 0 { return }
-    if s.repeat is .One && !by_hand { s.start(); return }
-    if s.at + 1 < s.queue.len() { s.at += 1; s.start() }
-    else if s.repeat is .All { s.at = 0; s.start() }
-    else { s.playing = false; s.sound.push(.Pause { on: true }) }
 }
 
 fn State.prev(mut s: State) {

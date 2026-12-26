@@ -1,5 +1,5 @@
 // The desktop side of the Blood app: network (libcurl), pictures (gdk-pixbuf), sound
-// (libmpv), the saved sign-in (libsecret) and desktop controls (sd-bus, a Unix socket).
+// (libmpv, dsp.c), the saved sign-in (libsecret) and desktop controls (sd-bus, a Unix socket).
 // Every call returns at once unless it says it waits; work runs on threads of this library.
 #pragma once
 #include <stddef.h>
@@ -20,11 +20,13 @@ enum { HOST_REPLY = 1, HOST_IMAGE = 2, HOST_ASK = 3 };
 
 typedef struct {
     double position, duration;
-    uint64_t generation; // of the last song loaded
+    uint64_t generation; // of the song playing: a queued one's once it has started by itself
     uint32_t playing;    // sound is coming out (not paused, not loading)
     uint32_t loading;
     uint32_t ended;      // the song played to its end
     uint32_t failed;     // it couldn't be played
+    uint32_t quiet_ms;   // how long it has been silent
+    uint32_t slept;      // the sleep timer paused it
 } PlayerState;
 
 int32_t ytmh_start(void);
@@ -51,14 +53,26 @@ uint64_t ytmh_image_take(uint8_t *out, size_t n);
 // px 0: the cover becomes the moving background, and the event's color is its accent.
 int32_t ytmh_sky(uint8_t *out, size_t n, uint32_t w, uint32_t h, int32_t moving, uint32_t piece, const float *at, size_t at_n);
 
-// Sound.
-void ytmh_play(const uint8_t *url, size_t n, uint64_t generation, double at, uint32_t paused);
-void ytmh_pause(uint32_t paused);
+// Sound. `gain` is the song's own level in dB. With `fade` seconds the song before, still
+// playing, goes down as this one comes up.
+void ytmh_play(const uint8_t *url, size_t n, uint64_t generation, double at, uint32_t paused, double gain, double fade);
+// The song to go on with when this one ends, without a gap; an empty url takes it back.
+void ytmh_queue(const uint8_t *url, size_t n, uint64_t generation, double gain);
+void ytmh_gain(double gain);
+void ytmh_pause(uint32_t paused, uint32_t fade_ms);
 void ytmh_seek(double seconds);
 void ytmh_volume(double percent);
-void ytmh_filter(const uint8_t *af, size_t n);
-void ytmh_speed(double speed);
+void ytmh_tempo(double speed, double pitch, uint32_t keep_pitch);
 void ytmh_player(PlayerState *out);
+void ytmh_sleep(double seconds); // pauses after that long, fading out at the end; 0 calls it off
+uint64_t ytmh_outputs(uint8_t *out, size_t n); // mpv's audio-device-list, as JSON
+void ytmh_output(const uint8_t *name, size_t n);
+void ytmh_eq(const float *sliders, size_t sn, uint32_t on, uint32_t no_clip);
+void ytmh_eq_curve(const float *sliders, size_t sn, float *out, size_t n);
+void ytmh_stereo(uint32_t crossfeed, uint32_t mono, float balance); // crossfeed 0 to 3, balance -1 to 1
+void ytmh_reverb(float amount, uint32_t room); // 0 to 1; a room, a hall or a big hall
+void ytmh_bars_on(uint32_t bars, uint32_t pulse); // the visualizer's, and the background's
+void ytmh_bars(float *out, size_t n); // 24 bars from 0 to 1, then how loud it is
 
 // The sign-in, under the Rust app's own keyring entry.
 uint64_t ytmh_secret_load(uint8_t *out, size_t n); // waits
@@ -89,6 +103,12 @@ void sky_start(void);
 uint32_t sky_cover(const uint8_t *rgba); // 64 by 64
 int image_start(void);
 void image_stop(void);
+float dsp_pulse(void); // how loud it is, up to 0.5, when the background goes by it
+void dsp_start(void);
+void dsp_gain(int deck, double db);
+void dsp_ramp(int deck, float from, float to, float secs); // from < 0: from where it is
+int dsp_ramped(int deck);
+uint32_t dsp_quiet_ms(int deck);
 int player_start(void);
 void player_stop(void);
 int desktop_start(void);
