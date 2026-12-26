@@ -350,9 +350,9 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
 
 fn keep_prefs(s: State) needs { Host } { let _ = Host.store_put("prefs", std.json.encode(s.prefs())) }
 
-fn load_state() -> State needs { Host } {
+fn load_state() -> State needs { Host, std.sys.Env } {
     let prefs = std.json.decode<Prefs>(stored("prefs")) catch { _ => import_prefs() }
-    if prefs.imported < 4 { import_settings(mut prefs, prefs.imported) }
+    if prefs.imported < 5 { import_settings(mut prefs, prefs.imported) }
     let s = State.new(prefs)
     // The first frame shows what was there last time.
     for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }
@@ -361,6 +361,12 @@ fn load_state() -> State needs { Host } {
     if s.on("resume_on_open") && s.queue.len() > 0 { s.play_pause() }
     s.account = std.json.decode<Link>(stored("account")) ?? Link {}
     s.asks.push(.Account)
+    let dir = ron_text(rust_file("app.ron"), "download_dir")
+    s.save_dir = if (std.os.env("YTM_SAVE_DIR") ?? "").len() > 0 { std.os.env("YTM_SAVE_DIR") ?? "" } else if dir.len() > 0 { dir } else { "${std.os.env("HOME") ?? "."}/Music/ytm-rs" }
+    s.save_as()
+    s.asks.push(.Files)
+    let first = s.first_page()
+    if first != s.page { s.page = first.clone(); s.asks.push(.Open { key: if first == "charts" { "charts:${s.place()}" } else { first }, force: false }) }
     s.asks.push(.Open { key: "charts:${s.country}", force: false })
     s.asks.push(.Open { key: "charts:ZZ", force: false })
     if s.song() is .Some(t) { s.lyrics = Lyrics { id: t.id.clone() }; s.lyrics_state = "loading"; s.asks.push(.Lyrics { track: t }) }

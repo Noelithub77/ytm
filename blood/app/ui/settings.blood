@@ -15,7 +15,7 @@ enum Control {
 
 struct Setting { tab: str, group: str = "", key: str, name: str, about: str = "", kind: Control = .Toggle, first: str = "0", needs: str = "" }
 
-const SET_TABS: [str; 7] = ["Playback", "Sound", "Equalizer", "Effects", "Lyrics", "Look", "Connections"]
+const SET_TABS: [str; 8] = ["Playback", "Sound", "Equalizer", "Effects", "Lyrics", "Look", "Library", "Connections"]
 
 fn all_settings() -> Vec<Setting> {
     [
@@ -58,6 +58,11 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Look", key: "anim_bg", name: "Animated background", about: "The cover's colors drift while music plays", first: "1" }
         Setting { tab: "Look", key: "reactive_bg", name: "Pulse with the music", about: "The background swells with the beat", first: "1", needs: "anim_bg" }
         Setting { tab: "Look", key: "visualizer", name: "Visualizer", about: "Bars along the bottom of Now playing" }
+        Setting { tab: "Library", key: "start_page", name: "Open on", kind: .Choice { options: [("home", "Home"), ("explore", "Explore"), ("liked", "Liked songs"), ("history", "History"), ("charts", "Charts"), ("library", "Library"), ("albums", "Albums"), ("artists", "Artists"), ("downloads", "Downloads")] }, first: "home" }
+        Setting { tab: "Library", key: "hide_explicit", name: "Hide explicit songs", about: "In lists, queues and radio" }
+        Setting { tab: "Library", key: "download_liked", name: "Download liked songs", about: "Off to begin with: the other app may be doing it already" }
+        Setting { tab: "Library", key: "download_format", name: "Download as", kind: .Choice { options: [("aac", "AAC, plays anywhere"), ("opus", "Opus, a little better")] }, first: "aac" }
+        Setting { tab: "Library", key: "download_lyrics", name: "Lyrics in the file", kind: .Choice { options: [("synced", "With times"), ("off", "None")] }, first: "synced" }
         Setting { tab: "Connections", group: "Discord", key: "discord_enabled", name: "Show the song on Discord", about: "\"Listening to\" with the cover and a progress bar" }
         Setting { tab: "Connections", group: "Discord", key: "discord/when_paused", name: "While paused too", needs: "discord_enabled" }
         Setting { tab: "Connections", group: "Discord", key: "discord/hide_details", name: "Hide what's playing", about: "Only that you're listening", needs: "discord_enabled" }
@@ -126,8 +131,18 @@ fn State.set_to(mut s: State, key: str, to: str) {
     s.tuned = true
     s.save = true
     if key == "lyric_providers" { s.pick_lyrics() }
+    if key.starts_with("download_") { s.save_as(); s.save_liked() }
+    if key == "hide_explicit" { s.edits += 1 }
     if key == "show_trans" || key == "show_roman" || key == "lyric_lang" { s.ask_meanings() }
     if key == "smart_shuffle" { if to == "1" { if s.shuffle { s.asks.push(.Radio { id: s.playing_id(), smart: true }) } } else { s.unstir() } }
+}
+
+/// Tells the worker how songs are downloaded.
+fn State.save_as(mut s: State) { s.asks.push(.SaveAs { to: s.save_dir.clone(), how: s.setting("download_format"), words: s.setting("download_lyrics") == "synced" }) }
+
+/// The page the app opens on.
+fn State.first_page(s: State) -> str {
+    match s.setting("start_page") { "library" => "library:playlists", "albums" => "library:albums", "artists" => "library:artists", "explore" => "explore", "liked" => "liked", "history" => "history", "charts" => "charts", "downloads" => "downloads", _ => "home" }
 }
 
 /// The equalizer's ready-made curves.

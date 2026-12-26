@@ -1,0 +1,145 @@
+/// Downloaded songs: the Rust app's, which are only read, and this app's own, kept the same way.
+namespace ytm
+
+/// `ours`: downloaded by this app, which can remove it.
+@derive(Eq, std.Json)
+pub struct Saved { path: str = "", loudness: f64 = 0.0, ours: bool = false, track: Track = Track {} }
+
+/// The downloads waiting, and the one or two on their way.
+struct Files { files: Map<str, Saved>, waiting: Vec<Track> = [], busy: u32 = 0, done: u32 = 0, failed: u32 = 0, read: bool = false }
+
+/// Reads both lists again.
+fn Worker.files(mut w: Worker) needs { Host } {
+    w.shelf.files = Map.new<str, Saved>()
+    w.shelf.read = true
+    let v = std.json.Value.parse(rust_file("downloads.json")) ?? .Null
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let x = values[i]
+            let path = str_at(x, "path")
+            let .Some(t) = at(x, "track") else { continue }
+            // A music video plays as its song.
+            let track = rust_track(t)
+            let song = if at(x, "song") is .Some(y) { rust_track(y) } else { Track {} }
+            w.shelf.files.insert(keys[i].clone(), Saved { path: path.clone(), loudness: number_at(x, "loudness_db"), track: track.clone() })
+            if song.id.len() > 0 { w.shelf.files.insert(song.id.clone(), Saved { path: path.clone(), loudness: number_at(x, "loudness_db"), track: song }) }
+            each(x, "videos") { y => if y.as_str() is .Some(id) { w.shelf.files.insert(id.clone(), Saved { path: path.clone(), loudness: number_at(x, "loudness_db"), track: Track { id, ..track.clone() } }) } }
+        }
+    }
+    for x in std.json.decode<Vec<Saved>>(stored("downloads")) ?? [] { w.shelf.files.insert(x.track.id.clone(), x.clone()) }
+}
+
+fn Worker.file(mut w: Worker, id: str) -> Option<Saved> needs { Host } {
+    if !w.shelf.read { w.files() }
+    let .Some(x) = w.shelf.files.lookup(id) else { return .None }
+    if Host.readable(x.path) == 1 { .Some(x.clone()) } else { .None }
+}
+
+fn Worker.tell_files(w: Worker, news: std.sync.Channel<News>) needs { Host } {
+    let page = Page { title: "Downloads" }
+    let ids: Vec<Link> = []
+    let seen = Set.new<str>()
+    for id in w.shelf.files.keys() {
+        let .Some(x) = w.shelf.files.lookup(id) else { continue }
+        ids.push(Link { name: id.clone(), id: if x.ours { "ours" } else { "" } })
+        if x.ours && seen.insert(x.path.clone()) { page.tracks.push(x.track.clone()) }
+    }
+    // This app's newest first, then the other's.
+    page.tracks.reverse()
+    for id in w.shelf.files.keys() { if w.shelf.files.lookup(id) is .Some(x) { if seen.insert(x.path.clone()) { page.tracks.push(x.track.clone()) } } }
+    if page.tracks.len() > 0 { page.thumb = page.tracks[0].thumb.clone() }
+    let n = page.tracks.len()
+    page.subtitle = if n == 1 { "1 song" } else { "$n songs" }
+    tell(news, .Page { key: "downloads", page, live: true })
+    tell(news, .Files { ids })
+}
+
+/// Every one that isn't here yet, two at a time.
+fn Worker.save_songs(mut w: Worker, tracks: Vec<Track>, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    if w.shelf.busy == 0 && w.shelf.waiting.len() == 0 { w.shelf.done = 0; w.shelf.failed = 0 }
+    for t in tracks {
+        if w.file(t.id) is .Some(_) || t.id.len() != 11 { continue }
+        let asked = false
+        for x in w.shelf.waiting { if x.id == t.id { asked = true } }
+        if !asked { w.shelf.waiting.push(t.clone()) }
+    }
+    w.save_next(news)
+}
+fn Worker.save_next(mut w: Worker, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    while w.shelf.busy < 2 && w.shelf.waiting.len() > 0 {
+        let t = w.shelf.waiting[0].clone()
+        w.shelf.waiting = [w.shelf.waiting[i].clone() for i in 1..w.shelf.waiting.len()]
+        w.shelf.busy += 1
+        let id = t.id.clone()
+        w.ask_player(id, .Save { track: t })
+    }
+    tell(news, .Saving { left: w.shelf.waiting.len().to_u32() + w.shelf.busy, done: w.shelf.done, failed: w.shelf.failed })
+}
+
+/// A file name with nothing in it that a disk can't take.
+fn file_name(artist: str, title: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let name: str = if artist.len() > 0 { "$artist - $title" } else { title.clone() }
+    for i in 0..min_u(name.len(), 200) {
+        let c = name.byte(i)
+        // Never half a letter.
+        if i >= 190 && ui.utf8_is_lead(c) { break }
+        out.push_byte(if c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*' { '_' } else { c })
+    }
+    let s = out.to_str() ?? "song"
+    while s.ends_with(".") || s.ends_with(" ") { s = s[0..s.len() - 1].clone() }
+    s.trim().clone()
+}
+test "a song's file name is one a disk can take" {
+    assert file_name("AC/DC", "What?.") == "AC_DC - What_"
+    assert file_name("", "  Solo ") == "Solo"
+}
+
+fn Worker.save_stream(mut w: Worker, move t: Track, v: std.json.Value, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let opus = w.save_as == "opus"
+    let s = pick_stream(v, if opus { [251, 0, 0] } else { [140, 141, 0] })
+    if s.url.len() == 0 { w.shelf.busy = w.shelf.busy.saturating_sub(1); w.shelf.failed += 1; w.save_next(news); return }
+    let words: str = ""
+    if w.save_words {
+        for l in std.json.decode<Vec<Lyrics>>(stored("words:${t.id}")) ?? [] { if words.len() == 0 && l.synced { words = as_lrc(l) } }
+    }
+    let first = if t.artists.len() > 0 { t.artists[0].name.clone() } else { "" }
+    let path = "${w.save_to}/${file_name(t.artist_line(), t.title)}.${if opus { "opus" } else { "m4a" }}"
+    let id = w.next
+    w.next += 1
+    Host.fetch(id, "${s.url}\x1f$SAFARI\x1f${sized(t.thumb, 544)}\x1f$path\x1f${t.title}\x1f${t.artist_line()}\x1f$first\x1f${t.album.name}\x1f$words")
+    w.sent.insert(id, Sent { want: .Saved { track: move t, loudness: s.loudness }, url: "", body: "", signed: false, tries: 9 })
+}
+
+fn Worker.song_saved(mut w: Worker, move t: Track, loudness: f64, ok: bool, path: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    w.shelf.busy = w.shelf.busy.saturating_sub(1)
+    if ok {
+        w.shelf.done += 1
+        let all = std.json.decode<Vec<Saved>>(stored("downloads")) ?? []
+        let x = Saved { path: path.clone(), loudness, ours: true, track: move t }
+        w.shelf.files.insert(x.track.id.clone(), x.clone())
+        all.push(x)
+        let _ = Host.store_put("downloads", std.json.encode(all))
+        w.tell_files(news)
+    } else { w.shelf.failed += 1 }
+    w.save_next(news)
+}
+
+fn Worker.drop_file(mut w: Worker, id: str, news: std.sync.Channel<News>) needs { Host } {
+    let all = std.json.decode<Vec<Saved>>(stored("downloads")) ?? []
+    for x in all { if x.track.id == id { let _ = Host.remove(x.path) } }
+    let _ = Host.store_put("downloads", std.json.encode([x.clone() for x in all if x.track.id != id]))
+    w.files()
+    w.tell_files(news)
+}
+
+/// Lyrics as players read them from a file.
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn as_lrc(l: Lyrics) -> str {
+    let out: str = ""
+    for x in l.lines {
+        let cs = (max_f(x.time, 0.0) * 100.0).to_u64()
+        out.push("[${two(cs / 6000)}:${two(cs / 100 % 60)}.${two(cs % 100)}]${if x.gap { "" } else { x.text }}\n")
+    }
+    out
+}

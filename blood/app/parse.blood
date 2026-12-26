@@ -416,7 +416,10 @@ fn parse_queue(v: std.json.Value) -> Page {
 /// The playable address of a song and how far to turn it down (dB), or why there is none.
 struct Stream { url: str = "", loudness: f64 = 0.0, refused: str = "" }
 
-fn parse_player(v: std.json.Value) -> Stream {
+fn parse_player(v: std.json.Value) -> Stream { pick_stream(v, [251, 140, 139]) }
+
+/// The first of these formats there is.
+fn pick_stream(v: std.json.Value, itags: [u64; 3]) -> Stream {
     if str_at(v, "playabilityStatus/status") != "OK" {
         let why = str_at(v, "playabilityStatus/reason")
         return Stream { refused: if why.len() > 0 { why } else { "This song can't be played." } }
@@ -426,7 +429,7 @@ fn parse_player(v: std.json.Value) -> Stream {
     if at(v, "playerConfig/audioConfig/loudnessDb") is .Some(x) { out.loudness = x.as_f64() ?? 0.0 }
     each(v, "streamingData/adaptiveFormats") { f =>
         let itag = if at(f, "itag") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
-        let rank: u64 = match itag { 251 => 3, 140 => 2, 139 => 1, _ => 0 }
+        let rank: u64 = if itag == 0 { 0 } else if itag == itags[0] { 3 } else if itag == itags[1] { 2 } else if itag == itags[2] { 1 } else { 0 }
         // A dubbed video lists each itag once per language; the original is the default.
         let dub = if at(f, "audioTrack/audioIsDefault") is .Some(d) { !(d.as_bool() ?? true) } else { false }
         if rank > best && !dub && str_at(f, "url").len() > 0 { best = rank; out.url = str_at(f, "url") }

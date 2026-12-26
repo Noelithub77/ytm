@@ -32,9 +32,9 @@ fn found(t: Track, words: Vec<str>) -> bool {
 }
 
 /// The rows of `tracks` to show, in order.
-fn arrange(tracks: Vec<Track>, find: str, sort: str) -> Vec<u64> {
+fn arrange(tracks: Vec<Track>, find: str, sort: str, clean: bool = false) -> Vec<u64> {
     let words: Vec<str> = [std.text.lower(w.trim()) for w in find.split(" ") if w.trim().len() > 0]
-    let rows: Vec<u64> = [i for i in 0..tracks.len() if found(tracks[i], words)]
+    let rows: Vec<u64> = [i for i in 0..tracks.len() if found(tracks[i], words) && !(clean && tracks[i].explicit)]
     if sort == "back" { rows.reverse(); return rows }
     if sort == "" { return rows }
     let keyed: Vec<(str, u64)> = []
@@ -70,11 +70,12 @@ test "a list is narrowed by every word, and songs without what it's sorted by go
 fn State.arrange(mut s: State) {
     let find = if s.find_on == s.page { s.find.trim().clone() } else { "" }
     let sort = s.sort_of(s.page)
-    let on = findable(s.page) && (find.len() > 0 || sort.len() > 0)
+    let clean = s.on("hide_explicit") && !s.page.starts_with("search") && !s.page.starts_with("library")
+    let on = (findable(s.page) && (find.len() > 0 || sort.len() > 0)) || clean
     if !on { if s.shown.on { s.shown = Arranged {} }; return }
-    let key = "${s.page}\x01$find\x01$sort\x01${s.edits}"
+    let key = "${s.page}\x01$find\x01$sort\x01${s.edits}${if clean { "clean" } else { "" }}"
     if s.shown.on && s.shown.key == key { return }
-    if s.pages.get_view(s.page) is .Some(p) { let rows = arrange(p.tracks, find, sort); s.shown = Arranged { on: true, key, rows } } else { s.shown = Arranged {} }
+    if s.pages.get_view(s.page) is .Some(p) { let rows = arrange(p.tracks, find, sort, clean); s.shown = Arranged { on: true, key, rows } } else { s.shown = Arranged {} }
 }
 
 /// Replaces a page, and forgets the rows worked out from the old one.

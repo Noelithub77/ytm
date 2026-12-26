@@ -43,6 +43,8 @@ shareable extern service Host {
     fn awake(level: u32) = "ytmh_awake"
     fn open(url: [u8]) = "ytmh_open"
     fn request(id: u64, url: [u8], head: [u8], body: [u8], timeout_ms: u32) = "ytmh_request"
+    fn fetch(id: u64, fields: [u8]) = "ytmh_fetch"
+    fn remove(path: [u8]) -> i32 = "ytmh_remove"
     fn browser_check(id: u64) = "ytmh_browser_check"
     fn ask() = "ytmh_ask"
     fn reply_wait(mut out: HostEvent) -> i32 = "ytmh_reply_wait"

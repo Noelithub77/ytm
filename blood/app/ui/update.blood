@@ -332,6 +332,14 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .Rail => { s.rail = !s.rail; s.sliding = ""; s.save = true }
         .LyricsShow => { if s.queue.len() > 0 { if s.now { s.show_aside("lyrics") } else { s.now = true; s.aside = "lyrics"; s.lyrics_home() } } }
         .Aside { to } => s.show_aside(to)
+        .Save { tracks } => {
+            s.menu = .None
+            let new = [t.clone() for t in tracks if s.files.lookup(t.id).is_none()]
+            if new.len() == 0 { s.say("Already downloaded", mut c); return }
+            s.say(if new.len() == 1 { "Downloading ${new[0].title}" } else { "Downloading ${new.len()} songs" }, mut c)
+            s.asks.push(.Download { tracks: new })
+        }
+        .Unsave { id } => { s.menu = .None; s.asks.push(.DropFile { id }); s.say("Download removed", mut c) }
         .AsideScroll { dy, t } => { s.aside_y = s.aside_glide.scroll(s.aside_y, 0.0, 200000.0, dy, t.to_f64() / 1000000000.0) }
         .RelatedOpen { shelf, ix } => {
             let .Some(p) = s.pages.get_view("related:${s.playing_id()}") else { return }
@@ -397,11 +405,20 @@ fn State.like(mut s: State, t: Track, mut c: ui.Cmds<Msg>) {
     s.say("Added to Liked songs", mut c)
 }
 
+/// Liked songs that aren't on disk yet, when they're to be.
+fn State.save_liked(mut s: State) {
+    if !s.on("download_liked") { return }
+    let .Some(p) = s.pages.get_view("liked") else { return }
+    let tracks = [t.clone() for t in p.tracks if s.files.lookup(t.id).is_none()]
+    if tracks.len() > 0 { s.asks.push(.Download { tracks }) }
+}
+
 /// What a menu or the selection does with many songs at once.
 fn State.do_with(mut s: State, what: str, tracks: Vec<Track>, mut c: ui.Cmds<Msg>) {
     if tracks.len() == 0 { return }
     match what {
         "play" => s.play_list(tracks.clone(), 0, "")
+        "save" => c.send(.Save { tracks: tracks.clone() })
         "add" => c.send(.AddTo { tracks: tracks.clone() })
         "radio" => s.play_list([tracks[(s.turn * 7919) % tracks.len()].clone()], 0, "")
         "like" => { for t in tracks { if !s.likes(t.id) { s.set_like(t, true) } }; s.say("Added to Liked songs", mut c) }
@@ -482,7 +499,7 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             let have = Set.new<str>()
             for t in s.queue { let _ = have.insert(t.id.clone()) }
             if s.queue.len() == 0 && tracks.len() > 0 { s.play_list(tracks, 0, id); return true }
-            for t in tracks { if have.insert(t.id.clone()) { s.queue.push(t.clone()) } }
+            for t in tracks { if !(t.explicit && s.on("hide_explicit")) && have.insert(t.id.clone()) { s.queue.push(t.clone()) } }
             s.save = true
         }
         .Lyrics { id, sources } => {
@@ -491,6 +508,12 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             s.pick_lyrics()
         }
         .Meanings { all } => s.meanings_in(all)
+        .Files { ids } => { s.files = Map.new<str, str>(); for x in ids { s.files.insert(x.name.clone(), x.id.clone()) }; s.save_liked() }
+        .Saving { left, done, failed } => {
+            if s.saving > 0 && left == 0 && done + failed > 1 { s.say(if failed > 0 { "$done downloaded, $failed didn't work" } else { "$done songs downloaded" }, mut c) }
+            else if s.saving > 0 && left == 0 && failed > 0 { s.say("The download didn't work", mut c) }
+            s.saving = left
+        }
         .Skips { id, all } => { if id == s.skips_of { s.skips = all } }
         .Remarks { id, token, page, ok, off } => s.remarks_in(id, token, page, ok, off)
         .RemarkSent { id, what, page, ok } => s.remark_sent(id, what, page, ok)

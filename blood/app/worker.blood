@@ -13,6 +13,12 @@ pub enum Ask {
     Dislike { id: str }
     Dial { song: bool, id: str, pin: bool }
     Lyrics { track: Track }
+    /// Downloads songs, removes one downloaded here, or shows what there is.
+    Download { tracks: Vec<Track> }
+    DropFile { id: str }
+    Files
+    /// Where downloads go, "aac" or "opus", and whether lyrics go in the file.
+    SaveAs { to: str, how: str, words: bool }
     /// Parts of a video that aren't music, from SponsorBlock.
     Skips { id: str }
     /// A song's comments: the first page, or the one `token` leads to.
@@ -53,6 +59,9 @@ pub enum News {
     Lyrics { id: str, sources: Vec<Lyrics> }
     Meanings { all: Meanings }
     Skips { id: str, all: Vec<Skip> }
+    /// Every downloaded song's id, "ours" for this app's own, and how downloading goes.
+    Files { ids: Vec<Link> }
+    Saving { left: u32, done: u32, failed: u32 }
     Remarks { id: str, token: str, page: Remarks, ok: bool, off: bool }
     RemarkSent { id: str, what: str, page: Remarks, ok: bool }
     /// The song joined the account's history: the page of it is out of date.
@@ -80,6 +89,8 @@ enum Want {
     /// The song's panels, for its comments or its Related page.
     Panels { key: str }
     Skips { id: str }
+    Save { track: Track }
+    Saved { track: Track, loudness: f64 }
     Talk { id: str, token: str, depth: u32 }
     Remark { id: str, what: str }
     /// Better Lyrics' browser check, then the pass it buys.
@@ -125,6 +136,10 @@ struct Worker {
     /// The song whose lyrics are coming in, and when a failed browser check may run again.
     gather: Gather = Gather {}
     check_again: u64 = 0
+    shelf: Files
+    save_to: str = ""
+    save_as: str = "aac"
+    save_words: bool = true
     /// Test runs never write to the account.
     read_only: bool = false
 }
@@ -145,7 +160,7 @@ fn q(s: str) -> str { std.json.encode(s) }
 fn Worker.open(read_only: bool) -> Worker needs { Host } {
     let b = Vec.filled<u8>(64, 0)
     let n = Host.timezone(mut b)
-    let w = Worker { session: Session.load(), sent: Map.new<u64, Sent>(), zone: text_of(b, n), offset: Host.utc_offset_minutes(), read_only }
+    let w = Worker { session: Session.load(), sent: Map.new<u64, Sent>(), shelf: Files { files: Map.new<str, Saved>() }, zone: text_of(b, n), offset: Host.utc_offset_minutes(), read_only }
     let site = std.json.Value.parse(stored("site")) ?? .Null
     if str_at(site, "version").len() > 0 { w.version = str_at(site, "version"); w.visitor = str_at(site, "visitor") }
     if at(site, "sts") is .Some(x) { w.sts = x.as_u64() ?? 0 }
@@ -163,7 +178,7 @@ priv fn Worker.context(w: Worker, signed: bool) -> str {
 fn Worker.send(mut w: Worker, move s: Sent) needs { Host, std.sys.Clock } {
     let head: str = "User-Agent: $CHROME\nOrigin: $MUSIC\nX-Origin: $MUSIC\nReferer: $MUSIC\nX-YouTube-Client-Name: 67\nX-YouTube-Client-Version: ${w.version}\n"
     if s.body.len() > 0 { head.push("Content-Type: application/json\n") }
-    if s.want is .Stream { .. } {
+    if s.want is .Stream { .. } || s.want is .Save { .. } {
         head = "User-Agent: $SAFARI\nX-YouTube-Client-Name: 101\nX-YouTube-Client-Version: 1.02\nX-Goog-Visitor-Id: ${w.visitor}\nOrigin: $TUBE\nContent-Type: application/json\n"
     } else if s.head.len() > 0 {
         head = s.head.clone()
@@ -264,6 +279,7 @@ priv fn once_each(mut p: Page) {
 fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
     match move a {
         .Open { key, force } => {
+            if key == "downloads" { w.files(); w.tell_files(news); return }
             let age = Host.store_age(key)
             if age >= 0 {
                 if kept(key) is .Some(page) { tell(news, .Page { key: key.clone(), page, live: false }) }
@@ -278,7 +294,10 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
             let list = if id.len() == 11 { "RDAMVM$id" } else { id.clone() }
             w.call("next", "\"playlistId\":${q(list)},\"params\":\"wAEB8gECeAE%3D\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"", true, .Radio { id, smart })
         }
-        .Stream { id, generation } => w.stream(id, generation)
+        .Stream { id, generation } => {
+            if w.file(id) is .Some(f) { tell(news, .Stream { generation, stream: Stream { url: f.path.clone(), loudness: f.loudness } }); return }
+            w.ask_player(id, .Stream { id: id.clone(), generation })
+        }
         .Like { id, on } => {
             if w.read_only { return }
             w.call(if on { "like/like" } else { "like/removelike" }, "\"target\":{\"videoId\":${q(id)}}", true, .Done { what: "like" })
@@ -331,6 +350,10 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         }
         .Lyrics { track } => w.words(track, news)
         .Mean { all } => w.mean(all, news)
+        .Download { tracks } => w.save_songs(tracks, news)
+        .DropFile { id } => w.drop_file(id, news)
+        .Files => { w.files(); w.tell_files(news) }
+        .SaveAs { to, how, words } => { w.save_to = to; w.save_as = how; w.save_words = words }
         .Skips { id } => {
             // Asked for by the start of the id's hash, so the server never learns which song plays.
             let b = Vec.filled<u8>(64, 0)
@@ -357,9 +380,9 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
     }
 }
 
-priv fn Worker.stream(mut w: Worker, id: str, generation: u64) needs { Host, std.sys.Clock } {
+fn Worker.ask_player(mut w: Worker, id: str, move want: Want) needs { Host, std.sys.Clock } {
     let body = "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":${q(SAFARI)},\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"gl\":\"US\",\"visitorData\":${q(w.visitor)}}},\"videoId\":${q(id)},\"contentCheckOk\":true,\"racyCheckOk\":true}"
-    w.send(Sent { want: .Stream { id: id.clone(), generation }, url: "$TUBE/youtubei/v1/player?prettyPrint=false", body, signed: false, tries: 0 })
+    w.send(Sent { want: move want, url: "$TUBE/youtubei/v1/player?prettyPrint=false", body, signed: false, tries: 0 })
 }
 
 /// `s` for a query string.
@@ -504,6 +527,8 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the ${if what == "like" { "like" } else { "comment" }}." }) }
             tell(news, .RemarkSent { id, what, page: read_remarks(v, 0), ok })
         }
+        .Save { track } => w.save_stream(track, v, news)
+        .Saved { track, loudness } => w.song_saved(track, loudness, ok, body, news)
         .Skips { id } => {
             let all: Vec<Skip> = []
             if ok && v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { if str_at(x, "videoID") == id { each(x, "segments") { g =>

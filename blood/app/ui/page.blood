@@ -93,7 +93,7 @@ fn page_rows(s: State, z: Sizes) -> Vec<Row> {
         add(mut out, mut y, .Gap, 32.0)
         return out
     }
-    if key.starts_with("library") { add(mut out, mut y, .Heading { n: 0 }, 62.0); add(mut out, mut y, .Tabs { n: 0 }, 52.0) }
+    if key.starts_with("library") || key == "downloads" { add(mut out, mut y, .Heading { n: 0 }, 62.0); add(mut out, mut y, .Tabs { n: 0 }, 52.0) }
     if key.starts_with("search") { add(mut out, mut y, .Tabs { n: 1 }, 52.0) }
     if key == "history" { add(mut out, mut y, .Heading { n: 1 }, 66.0) }
     if key == "explore" { add(mut out, mut y, .Heading { n: 2 }, 66.0) }
@@ -103,7 +103,7 @@ fn page_rows(s: State, z: Sizes) -> Vec<Row> {
         return out
     }
     let kind = key_kind(key)
-    if kind == "liked" || kind == "playlist" || kind == "album" || kind == "artist" { add(mut out, mut y, .Head, if kind == "artist" { 200.0 } else { 224.0 }) }
+    if kind == "liked" || kind == "downloads" || kind == "playlist" || kind == "album" || kind == "artist" { add(mut out, mut y, .Head, if kind == "artist" { 200.0 } else { 224.0 }) }
     let skip: u64 = 1000
     if key == "home" {
         let dials = s.dials().len()
@@ -471,7 +471,7 @@ fn chart_row(mut v: ui.View<Msg>, s: State, z: Sizes, ix: u64, both: bool, world
 
 fn tabs(mut v: ui.View<Msg>, s: State, n: u32) {
     let q = if n == 1 { key_id(s.page) } else { "" }
-    let names: Vec<(str, str)> = if n == 0 { [("Playlists", "library:playlists"), ("Albums", "library:albums"), ("Artists", "library:artists")] }
+    let names: Vec<(str, str)> = if n == 0 { [("Playlists", "library:playlists"), ("Albums", "library:albums"), ("Artists", "library:artists"), ("Downloads", "downloads")] }
         else { [("Songs", "search:$q"), ("Albums", "search-albums:$q"), ("Artists", "search-artists:$q"), ("Playlists", "search-playlists:$q")] }
     v.row("tabs", ui.Box { gap: 8.0, h: pt(40.0), align: .Center }) { v =>
         for (name, key) in names { pill(mut v, name, name, s.page == key, .Go { key: key.clone() }) }
