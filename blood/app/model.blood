@@ -1,0 +1,76 @@
+/// What the app shows. All of it is kept on disk as JSON, so new fields need a default.
+namespace ytm
+
+@derive(Eq, std.Json)
+pub struct Link { name: str = "", id: str = "" }
+
+@derive(Eq, std.Json)
+pub struct Track {
+    id: str = ""
+    title: str = ""
+    artists: Vec<Link> = []
+    album: Link = Link {}
+    secs: u32 = 0
+    thumb: str = ""
+    plays: str = ""
+    explicit: bool = false
+    /// The row's own id in its playlist, which removing it takes.
+    set_id: str = ""
+    /// Charts: "up", "down" or "same".
+    move_: str = ""
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { Song, Album, Playlist, Artist }
+
+@derive(Eq, std.Json)
+pub struct Card {
+    kind: Kind = .Song
+    id: str = ""
+    title: str = ""
+    subtitle: str = ""
+    thumb: str = ""
+    track: Track = Track {}
+    /// Speed dial: whether it can be pinned, and is.
+    dial: bool = false
+    pinned: bool = false
+}
+
+/// A row of cards, or of songs in columns.
+@derive(Eq, std.Json)
+pub struct Shelf { title: str = "", strap: str = "", cards: Vec<Card> = [], tracks: Vec<Track> = [] }
+
+/// Any page: a header, shelves, songs, and where the rest of it is.
+@derive(Eq, std.Json)
+pub struct Page {
+    title: str = ""
+    subtitle: str = ""
+    about: str = ""
+    thumb: str = ""
+    /// The list id that plays or saves it.
+    list: str = ""
+    shelves: Vec<Shelf> = []
+    tracks: Vec<Track> = []
+    more: str = ""
+}
+
+fn Track.artist_line(t: Track) -> str {
+    let out: str = ""
+    for a in t.artists {
+        if out.len() > 0 { out.push(", ") }
+        out.push(a.name)
+    }
+    out
+}
+
+fn clock(secs: u64) -> str {
+    let m = secs / 60
+    let s = secs % 60
+    let pad = if s < 10 { "0" } else { "" }
+    if m >= 60 {
+        let mm = m % 60
+        let mpad = if mm < 10 { "0" } else { "" }
+        return "${m / 60}:$mpad$mm:$pad$s"
+    }
+    "$m:$pad$s"
+}

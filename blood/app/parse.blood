@@ -1,0 +1,378 @@
+/// YouTube Music's replies to pages. Follows `src/ytm.rs` in the Rust app; update together.
+namespace ytm
+
+priv const PAGE_TYPE: str = "browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType"
+priv const TAB: str = "contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer"
+
+priv fn page_type(run: std.json.Value) -> str { str_at(run, "navigationEndpoint/$PAGE_TYPE") }
+priv fn is_artist(kind: str) -> bool { kind == "MUSIC_PAGE_TYPE_ARTIST" || kind == "MUSIC_PAGE_TYPE_USER_CHANNEL" }
+priv fn browse_id(run: std.json.Value) -> str { str_at(run, "navigationEndpoint/browseEndpoint/browseId") }
+
+/// The biggest picture under `path`, asked for at the size the app draws.
+priv fn thumb(v: std.json.Value, path: str) -> str {
+    let best: str = ""
+    let wide: u64 = 0
+    each(v, "$path/thumbnail/thumbnails") { t =>
+        let w = if at(t, "width") is .Some(n) { n.as_u64() ?? 1 } else { 1 }
+        if w >= wide { wide = w; best = str_at(t, "url") }
+    }
+    best
+}
+
+/// `url` at `px` pixels, on the servers that scale (Google's); others as they are.
+fn sized(url: str, px: u32) -> str {
+    let .Ok(i) = try url.find("=w") else { return url.clone() }
+    let head: view str = url[0..i]
+    "$head=w$px-h$px-l90-rj"
+}
+
+fn parse_clock(s: str) -> Option<u32> {
+    if !s.contains(":") { return .None }
+    let total: u32 = 0
+    for p in s.trim().split(":") {
+        let n = std.num.parse_u64(p) catch { _ => return .None }
+        if n > 99999 { return .None }
+        total = total * 60 + n.to_u32()
+    }
+    .Some(total)
+}
+
+priv fn has_digit_or_letter(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 0x80 && s != "•" || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { return true }
+    }
+    false
+}
+
+/// The first `key` anywhere under `v`.
+priv fn find_key(v: std.json.Value, key: str) -> str {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { if values[i].as_str() is .Some(s) { return s } }
+                let s = find_key(values[i], key)
+                if s.len() > 0 { return s }
+            }
+            ""
+        }
+        .List { items } => {
+            for i in 0..items.len() {
+                let s = find_key(items[i], key)
+                if s.len() > 0 { return s }
+            }
+            ""
+        }
+        _ => ""
+    }
+}
+
+priv fn video_kind(kind: str) -> bool {
+    kind == "MUSIC_VIDEO_TYPE_OMV" || kind == "MUSIC_VIDEO_TYPE_UGC" || kind == "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"
+}
+
+/// A music video or an upload, not a song: feeds leave them out.
+priv fn is_video(item: std.json.Value) -> bool {
+    let paths: Vec<str> = ["musicTwoRowItemRenderer/navigationEndpoint", "musicResponsiveListItemRenderer/overlay", "musicResponsiveListItemRenderer/flexColumns/0", "navigationEndpoint"]
+    for p in paths {
+        if at(item, p) is .Some(v) {
+            let kind = find_key(v, "musicVideoType")
+            if kind.len() > 0 { return video_kind(kind) }
+        }
+    }
+    false
+}
+
+priv fn explicit(v: std.json.Value, path: str) -> bool {
+    let yes = false
+    each(v, path) { b => if str_at(b, "musicInlineBadgeRenderer/icon/iconType") == "MUSIC_EXPLICIT_BADGE" { yes = true } }
+    yes
+}
+
+priv fn artist_links(v: std.json.Value, path: str) -> Vec<Link> {
+    let out: Vec<Link> = []
+    each(v, "$path/runs") { r => if is_artist(page_type(r)) { out.push(Link { name: str_at(r, "text"), id: browse_id(r) }) } }
+    out
+}
+
+/// A song row: playlists, search, history, album tracks, Quick picks.
+fn list_item(r: std.json.Value) -> Option<Track> {
+    let title = runs_at(r, "flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text")
+    let id = str_at(r, "playlistItemData/videoId")
+    if id.len() == 0 { id = str_at(r, "flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId") }
+    if title.len() == 0 || id.len() == 0 { return .None }
+    let t = Track { id, title, set_id: str_at(r, "playlistItemData/playlistSetVideoId"), thumb: thumb(r, "thumbnail/musicThumbnailRenderer"), explicit: explicit(r, "badges") }
+    for c in 1..count_at(r, "flexColumns") {
+        // The second column leads with the artists, up to a dot.
+        let in_artists = c == 1
+        let i: u64 = 0
+        each(r, "flexColumns/$c/musicResponsiveListItemFlexColumnRenderer/text/runs") { run =>
+            let name = str_at(run, "text")
+            let kind = page_type(run)
+            let first = i == 0
+            i += 1
+            if kind == "MUSIC_PAGE_TYPE_ALBUM" { t.album = Link { name, id: browse_id(run) } }
+            else if is_artist(kind) { t.artists.push(Link { name, id: browse_id(run) }) }
+            else if parse_clock(name) is .Some(s) { t.secs = s }
+            else if name.ends_with(" plays") || name.ends_with(" views") { t.plays = name.clone() }
+            else if name.trim() == "•" { in_artists = false }
+            else if in_artists && has_digit_or_letter(name) && !(first && (name == "Song" || name == "Video" || name == "Episode")) && kind == "" && t.artists.len() == 0 { t.artists.push(Link { name }) }
+        }
+    }
+    if parse_clock(runs_at(r, "fixedColumns/0/musicResponsiveListItemFixedColumnRenderer/text")) is .Some(s) { t.secs = s }
+    let arrow = str_at(r, "customIndexColumn/musicCustomIndexColumnRenderer/icon/iconType")
+    if arrow == "ARROW_DROP_UP" { t.move_ = "up" } else if arrow == "ARROW_DROP_DOWN" { t.move_ = "down" } else if arrow.len() > 0 { t.move_ = "same" }
+    .Some(t)
+}
+
+/// What a link opens: its kind and id.
+priv fn target(v: std.json.Value, path: str) -> Option<(Kind, str)> {
+    let id = str_at(v, "$path/browseEndpoint/browseId")
+    if id.len() == 0 { return .None }
+    match str_at(v, "$path/$PAGE_TYPE") {
+        "MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK" => .Some((.Album, id))
+        "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL" => .Some((.Artist, id))
+        "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" => .Some((.Artist, if id.starts_with("MPLA") { id[4..id.len()].clone() } else { id }))
+        "MUSIC_PAGE_TYPE_PLAYLIST" => .Some((.Playlist, if id.starts_with("VL") { id[2..id.len()].clone() } else { id }))
+        _ => .None
+    }
+}
+
+/// Speed dial's token (protobuf): `2 { 60 { key, 3: 1 pin | 2 unpin, 4 { 2: 2 } } }`.
+fn dial_token(song: bool, id: str, pin: bool) -> str {
+    let key: std.bytes.Bytes = std.bytes.Bytes.new()
+    key.push_byte(0x0a)
+    key.push_byte(id.len().to_u8())
+    key.push_str(id)
+    let inner: std.bytes.Bytes = std.bytes.Bytes.new()
+    inner.push_byte(if song { 0x12 } else { 0x0a })
+    inner.push_byte(key.len().to_u8())
+    inner.push_bytes(key)
+    let tail: Vec<u8> = [0x18, if pin { 1 } else { 2 }, 0x22, 0x03, 0x12, 0x01, 0x02]
+    inner.push_bytes(tail)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte(0x12)
+    out.push_byte((inner.len() + 3).to_u8())
+    out.push_byte(0xe2)
+    out.push_byte(0x03)
+    out.push_byte(inner.len().to_u8())
+    out.push_bytes(inner)
+    std.enc.base64_str(out, .UrlNoPad)
+}
+
+/// The pin in a card's menu: known by being the very token the app would send.
+priv fn read_dial(r: std.json.Value, mut c: Card) {
+    let song = c.kind is .Song
+    if c.id.len() == 0 || c.id.len() > 100 { return }
+    let pin = dial_token(song, c.id, true)
+    let unpin = dial_token(song, c.id, false)
+    each(r, "menu/menuRenderer/items") { i =>
+        let full = str_at(i, "toggleMenuServiceItemRenderer/defaultServiceEndpoint/feedbackEndpoint/feedbackToken")
+        let token = full.replace("=", "")
+        if token.len() > 0 && (token == pin || token == unpin) { c.dial = true; c.pinned = token == unpin }
+    }
+}
+
+/// A square or round card.
+fn two_row(r: std.json.Value) -> Option<Card> {
+    let title = runs_at(r, "title")
+    if title.len() == 0 { return .None }
+    let c = Card { title: title.clone(), subtitle: runs_at(r, "subtitle"), thumb: thumb(r, "thumbnailRenderer/musicThumbnailRenderer") }
+    let video = str_at(r, "navigationEndpoint/watchEndpoint/videoId")
+    let list = str_at(r, "navigationEndpoint/watchPlaylistEndpoint/playlistId")
+    if video.len() > 0 {
+        c.id = video.clone()
+        c.track = Track { id: video, title, artists: artist_links(r, "subtitle"), thumb: c.thumb.clone(), explicit: explicit(r, "subtitleBadges") }
+    } else if list.len() > 0 {
+        c.kind = .Playlist
+        c.id = list
+    } else {
+        let .Some((kind, id)) = target(r, "navigationEndpoint") else { return .None }
+        c.kind = kind
+        c.id = id
+    }
+    read_dial(r, mut c)
+    .Some(c)
+}
+
+/// A list row that opens a page: search results, library artists.
+priv fn list_card(r: std.json.Value) -> Option<Card> {
+    let .Some((kind, id)) = target(r, "navigationEndpoint") else { return .None }
+    let title = runs_at(r, "flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text")
+    if title.len() == 0 { return .None }
+    .Some(Card { kind, id, title, subtitle: runs_at(r, "flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text"), thumb: thumb(r, "thumbnail/musicThumbnailRenderer") })
+}
+
+priv fn next_token(v: std.json.Value) -> str {
+    let t = str_at(v, "continuations/0/nextContinuationData/continuation")
+    if t.len() > 0 { t } else { str_at(v, "continuations/0/nextRadioContinuationData/continuation") }
+}
+
+priv const ITEM_TOKEN: str = "continuationItemRenderer/continuationEndpoint/continuationCommand/token"
+
+/// Song and card rows of a list at `path`, into `p`.
+priv fn rows(v: std.json.Value, path: str, mut p: Page, mut s: Shelf) {
+    each(v, path) { i =>
+        if at(i, "musicResponsiveListItemRenderer") is .Some(r) {
+            if list_item(r) is .Some(t) { p.tracks.push(t) } else if list_card(r) is .Some(c) { s.cards.push(c) }
+        } else if at(i, "musicTwoRowItemRenderer") is .Some(r) {
+            if two_row(r) is .Some(c) { s.cards.push(c) }
+        } else {
+            let t = str_at(i, ITEM_TOKEN)
+            if t.len() > 0 { p.more = t }
+        }
+    }
+}
+
+priv fn carousels(v: std.json.Value, path: str, videos: bool, mut p: Page) {
+    each(v, path) { sec =>
+        let .Some(r) = at(sec, "musicCarouselShelfRenderer") else { return }
+        let h: str = "header/musicCarouselShelfBasicHeaderRenderer"
+        let s = Shelf { title: runs_at(r, "$h/title"), strap: runs_at(r, "$h/strapline") }
+        each(r, "contents") { i =>
+            if !videos && is_video(i) { return }
+            if at(i, "musicTwoRowItemRenderer") is .Some(x) { if two_row(x) is .Some(c) { s.cards.push(c) } }
+            else if at(i, "musicResponsiveListItemRenderer") is .Some(x) {
+                if list_item(x) is .Some(t) { s.tracks.push(t) } else if list_card(x) is .Some(c) { s.cards.push(c) }
+            }
+        }
+        if s.title.len() > 0 && s.cards.len() + s.tracks.len() > 0 { p.shelves.push(s) }
+    }
+}
+
+fn parse_home(v: std.json.Value) -> Page {
+    let p = Page {}
+    let more = has(v, "continuationContents")
+    let root: str = if more { "continuationContents/sectionListContinuation" } else { TAB }
+    carousels(v, "$root/contents", false, mut p)
+    if at(v, root) is .Some(sec) { p.more = next_token(sec) }
+    p
+}
+
+/// Library grids and artists, search results and history: sections of rows.
+fn parse_sections(v: std.json.Value) -> Page {
+    let p = Page {}
+    let s = Shelf {}
+    let roots: Vec<str> = [TAB, "contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer", "continuationContents/sectionListContinuation"]
+    for root in roots {
+        each(v, "$root/contents") { sec =>
+            let kinds: Vec<str> = ["musicShelfRenderer/contents", "gridRenderer/items"]
+            for k in kinds { rows(sec, k, mut p, mut s) }
+            for k in ["musicShelfRenderer", "gridRenderer"] {
+                if at(sec, k) is .Some(x) { let t = next_token(x); if t.len() > 0 { p.more = t } }
+            }
+        }
+    }
+    for root in ["continuationContents/musicShelfContinuation", "continuationContents/gridContinuation", "continuationContents/musicPlaylistShelfContinuation"] {
+        if at(v, root) is .Some(x) {
+            rows(x, "contents", mut p, mut s)
+            rows(x, "items", mut p, mut s)
+            let t = next_token(x)
+            if t.len() > 0 { p.more = t }
+        }
+    }
+    rows(v, "onResponseReceivedActions/0/appendContinuationItemsAction/continuationItems", mut p, mut s)
+    if s.cards.len() > 0 { p.shelves.push(s) }
+    p
+}
+
+/// An album or playlist.
+fn parse_list(v: std.json.Value, album: bool, id: str) -> Page {
+    let two: str = "contents/twoColumnBrowseResultsRenderer"
+    let head: str = "$two/tabs/0/tabRenderer/content/sectionListRenderer/contents/0"
+    let h: str = if has(v, "$head/musicResponsiveHeaderRenderer") { "$head/musicResponsiveHeaderRenderer" } else { "$head/musicEditablePlaylistDetailHeaderRenderer/header/musicResponsiveHeaderRenderer" }
+    let p = Page { title: runs_at(v, "$h/title"), about: runs_at(v, "$h/description/musicDescriptionShelfRenderer/description"), thumb: thumb(v, "$h/thumbnail/musicThumbnailRenderer"), list: id.clone() }
+    let owner = runs_at(v, "$h/straplineTextOne")
+    if owner.len() == 0 { owner = str_at(v, "$h/facepile/avatarStackViewModel/text/content") }
+    let line = runs_at(v, if album { "$h/subtitle" } else { "$h/secondSubtitle" })
+    p.subtitle = if owner.len() > 0 && line.len() > 0 { "$owner • $line" } else { "$owner$line" }
+    let s = Shelf {}
+    each(v, "$two/secondaryContents/sectionListRenderer/contents") { sec =>
+        for k in ["musicPlaylistShelfRenderer", "musicShelfRenderer"] {
+            if at(sec, k) is .Some(x) {
+                rows(x, "contents", mut p, mut s)
+                let t = next_token(x)
+                if t.len() > 0 { p.more = t }
+            }
+        }
+    }
+    carousels(v, "$two/secondaryContents/sectionListRenderer/contents", true, mut p)
+    if album {
+        each(v, "$h/buttons") { b =>
+            for k in ["watchPlaylistEndpoint", "watchEndpoint"] {
+                let l = str_at(b, "musicPlayButtonRenderer/playNavigationEndpoint/$k/playlistId")
+                if l.len() > 0 { p.list = l }
+            }
+        }
+        let by = artist_links(v, "$h/straplineTextOne")
+        // The header says what the rows leave out.
+        for t in mut p.tracks {
+            if t.thumb.len() == 0 { t.thumb = p.thumb.clone() }
+            if t.artists.len() == 0 { t.artists = by.clone() }
+            if t.album.id.len() == 0 { t.album = Link { name: p.title.clone(), id: id.clone() } }
+        }
+    }
+    p
+}
+
+fn parse_artist(v: std.json.Value) -> Page {
+    let h: str = if has(v, "header/musicImmersiveHeaderRenderer") { "header/musicImmersiveHeaderRenderer" } else { "header/musicVisualHeaderRenderer" }
+    let p = Page { title: runs_at(v, "$h/title"), about: runs_at(v, "$h/description"), subtitle: runs_at(v, "$h/monthlyListenerCount"), thumb: thumb(v, "$h/thumbnail/musicThumbnailRenderer"), list: str_at(v, "$h/startRadioButton/buttonRenderer/navigationEndpoint/watchPlaylistEndpoint/playlistId") }
+    let s = Shelf {}
+    each(v, "$TAB/contents") { sec => rows(sec, "musicShelfRenderer/contents", mut p, mut s) }
+    carousels(v, "$TAB/contents", true, mut p)
+    p
+}
+
+/// A radio or a list's own queue.
+fn parse_queue(v: std.json.Value) -> Page {
+    let p = Page {}
+    let panel: str = if has(v, "continuationContents") { "continuationContents/playlistPanelContinuation" } else { "contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer" }
+    each(v, "$panel/contents") { i =>
+        let r: str = if has(i, "playlistPanelVideoWrapperRenderer") { "playlistPanelVideoWrapperRenderer/primaryRenderer/playlistPanelVideoRenderer" } else { "playlistPanelVideoRenderer" }
+        let id = str_at(i, "$r/videoId")
+        let title = runs_at(i, "$r/title")
+        if id.len() == 0 || title.len() == 0 { return }
+        let t = Track { id, title, artists: artist_links(i, "$r/longBylineText"), thumb: thumb(i, r), secs: parse_clock(runs_at(i, "$r/lengthText")) ?? 0, explicit: explicit(i, "$r/badges") }
+        if t.artists.len() == 0 { t.artists.push(Link { name: str_at(i, "$r/longBylineText/runs/0/text") }) }
+        each(i, "$r/longBylineText/runs") { run => if page_type(run) == "MUSIC_PAGE_TYPE_ALBUM" { t.album = Link { name: str_at(run, "text"), id: browse_id(run) } } }
+        p.tracks.push(t)
+    }
+    if at(v, panel) is .Some(x) { p.more = next_token(x) }
+    p
+}
+
+/// The playable address of a song and how far to turn it down (dB), or why there is none.
+struct Stream { url: str = "", loudness: f64 = 0.0, refused: str = "" }
+
+fn parse_player(v: std.json.Value) -> Stream {
+    if str_at(v, "playabilityStatus/status") != "OK" {
+        let why = str_at(v, "playabilityStatus/reason")
+        return Stream { refused: if why.len() > 0 { why } else { "This song can't be played." } }
+    }
+    let out = Stream {}
+    let best: u64 = 0
+    if at(v, "playerConfig/audioConfig/loudnessDb") is .Some(x) { out.loudness = x.as_f64() ?? 0.0 }
+    each(v, "streamingData/adaptiveFormats") { f =>
+        let itag = if at(f, "itag") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+        let rank: u64 = match itag { 251 => 3, 140 => 2, 139 => 1, _ => 0 }
+        // A dubbed video lists each itag once per language; the original is the default.
+        let dub = if at(f, "audioTrack/audioIsDefault") is .Some(d) { !(d.as_bool() ?? true) } else { false }
+        if rank > best && !dub && str_at(f, "url").len() > 0 { best = rank; out.url = str_at(f, "url") }
+    }
+    if out.url.len() == 0 { out.refused = "YouTube gave no audio for this song." }
+    out
+}
+
+/// Each video's views by id ("100M views"), from youtube.com's page of a playlist.
+fn video_views(v: std.json.Value, mut out: Map<str, str>) {
+    if at(v, "lockupViewModel") is .Some(l) {
+        let id = str_at(l, "contentId")
+        each(l, "metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows") { r =>
+            each(r, "metadataParts") { p => let t = str_at(p, "text/content"); if t.ends_with(" views") { out.insert(id.clone(), t.replace(" views", " plays")) } }
+        }
+        return
+    }
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { video_views(x, mut out) } } }
+    else if v.is_object() { if v is .Object { values, .. } { for i in 0..values.len() { video_views(values[i], mut out) } } }
+}

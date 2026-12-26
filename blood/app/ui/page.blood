@@ -1,0 +1,574 @@
+/// The page in the middle, as a list of rows of known height. Only the rows on screen are
+/// built, so a list of thousands costs what one screen of it does.
+namespace ytm
+
+@derive(Copy, Eq)
+enum RowKind {
+    Gap
+    Title { shelf: u64 }
+    Heading { n: u32 }
+    Head
+    Tabs { n: u32 }
+    Dials { row: u64 }
+    Cards { shelf: u64 }
+    /// A row of a grid that shows the whole shelf.
+    Grid { shelf: u64, row: u64 }
+    /// A row of songs side by side, from a shelf.
+    Songs { shelf: u64, row: u64 }
+    Song { ix: u64 }
+    ChartHead
+    /// The world's chart, under the country's when there's no room beside it.
+    ChartHead2
+    Chart { ix: u64, both: bool, world: bool }
+    Setting { n: u64 }
+    Wait { n: u64 }
+    Note
+}
+
+@derive(Copy)
+struct Row { kind: RowKind, h: f32, y: f32 }
+
+/// The page's measures at a given width.
+@derive(Copy)
+struct Sizes { w: f32, wide: bool, cards: u64, card: f32, dials: u64, dial: f32, columns: u64, column: f32 }
+
+const GAP: f32 = 14.0
+const SONG_H: f32 = 62.0
+const COVER_H: f32 = 60.0
+
+/// How many of about `side` fit, at least `least`.
+priv fn fit(room: f32, side: f32, gap: f32, least: u64) -> u64 {
+    let n = ((room + gap) / (side + gap) + 0.5).to_u64()
+    if n < least { least } else { n }
+}
+
+/// Sizes for a page `w` wide that comes to rest `rest` wide: columns are counted at rest, so
+/// none jump while a panel slides.
+fn sizes(w: f32, rest: f32) -> Sizes {
+    let cards = fit(rest, 168.0, GAP, 2)
+    let dials = fit(rest, 180.0, 12.0, 3)
+    let columns = fit(rest, 330.0, 20.0, 1)
+    Sizes {
+        w, wide: rest >= 900.0, cards, card: (w - (cards - 1).to_f32() * GAP) / cards.to_f32()
+        dials, dial: (w - (dials - 1).to_f32() * 12.0) / dials.to_f32()
+        columns, column: (w - (columns - 1).to_f32() * 20.0) / columns.to_f32()
+    }
+}
+
+fn whole_grid(key: str) -> bool { key.starts_with("library") || key.starts_with("search-") || key == "explore" }
+
+priv fn add(mut out: Vec<Row>, mut y: f32, kind: RowKind, h: f32) {
+    out.push(Row { kind, h, y })
+    y += h
+}
+
+/// The rows of the page showing, top to bottom.
+fn page_rows(s: State, z: Sizes) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let y: f32 = 0.0
+    let key = s.page
+    add(mut out, mut y, .Gap, 8.0)
+    if key == "settings" {
+        add(mut out, mut y, .Heading { n: 4 }, 62.0)
+        for i in 0..SETTINGS.len() { add(mut out, mut y, .Setting { n: i }, 64.0) }
+        return out
+    }
+    if key == "charts" {
+        add(mut out, mut y, .Heading { n: 5 }, 62.0)
+        let a = if s.pages.get_view("charts:${s.place()}") is .Some(p) { p.tracks.len() } else { 0 }
+        let b = if s.pages.get_view("charts:ZZ") is .Some(p) { p.tracks.len() } else { 0 }
+        add(mut out, mut y, .ChartHead, 95.0)
+        if a + b == 0 { for i in 0..10 { add(mut out, mut y, .Wait { n: i }, SONG_H) }; return out }
+        if side_by_side(z) { for i in 0..(if a > b { a } else { b }) { add(mut out, mut y, .Chart { ix: i, both: true, world: false }, SONG_H) } }
+        else {
+            for i in 0..a { add(mut out, mut y, .Chart { ix: i, both: false, world: false }, SONG_H) }
+            add(mut out, mut y, .ChartHead2, 95.0)
+            for i in 0..b { add(mut out, mut y, .Chart { ix: i, both: false, world: true }, SONG_H) }
+        }
+        add(mut out, mut y, .Gap, 32.0)
+        return out
+    }
+    if key.starts_with("library") { add(mut out, mut y, .Heading { n: 0 }, 62.0); add(mut out, mut y, .Tabs { n: 0 }, 52.0) }
+    if key.starts_with("search") { add(mut out, mut y, .Tabs { n: 1 }, 52.0) }
+    if key == "history" { add(mut out, mut y, .Heading { n: 1 }, 66.0) }
+    if key == "explore" { add(mut out, mut y, .Heading { n: 2 }, 66.0) }
+    let .Some(p) = s.pages.get_view(key) else {
+        if s.failed.get_view(key) is .Some(_) { add(mut out, mut y, .Note, 80.0) }
+        else { for i in 0..10 { add(mut out, mut y, .Wait { n: i }, SONG_H) } }
+        return out
+    }
+    let kind = key_kind(key)
+    if kind == "liked" || kind == "playlist" || kind == "album" || kind == "artist" { add(mut out, mut y, .Head, if kind == "artist" { 200.0 } else { 224.0 }) }
+    let skip: u64 = 1000
+    if key == "home" {
+        let dials = s.dials().len()
+        if dials > 0 {
+            for i in 0..p.shelves.len() { if has_dials(p.shelves[i]) { skip = i; break } }
+            add(mut out, mut y, .Heading { n: 3 }, 46.0)
+            let rows: u64 = if dials > z.dials { 2 } else { 1 }
+            for r in 0..rows { add(mut out, mut y, .Dials { row: r }, z.dial + 12.0) }
+            add(mut out, mut y, .Gap, 16.0)
+        }
+    }
+    for i in 0..p.tracks.len() { add(mut out, mut y, .Song { ix: i }, SONG_H) }
+    for i in 0..p.shelves.len() {
+        if i == skip { continue }
+        let sh = p.shelves[i]
+        if sh.cards.len() == 0 && sh.tracks.len() == 0 { continue }
+        if whole_grid(key) {
+            let rows = (sh.cards.len() + z.cards - 1) / z.cards
+            for r in 0..rows { add(mut out, mut y, .Grid { shelf: i, row: r }, z.card + COVER_H + 12.0) }
+            continue
+        }
+        if sh.title.len() > 0 { add(mut out, mut y, .Title { shelf: i }, if sh.strap.len() > 0 { 74.0 } else { 56.0 }) }
+        if sh.cards.len() > 0 { add(mut out, mut y, .Cards { shelf: i }, z.card + COVER_H) }
+        if sh.tracks.len() > 0 {
+            let rows = if sh.tracks.len() < 4 { sh.tracks.len() } else { 4 }
+            for r in 0..rows { add(mut out, mut y, .Songs { shelf: i, row: r }, SONG_H) }
+        }
+        add(mut out, mut y, .Gap, 22.0)
+    }
+    if p.tracks.len() == 0 && p.shelves.len() == 0 { add(mut out, mut y, .Note, 80.0) }
+    add(mut out, mut y, .Gap, 32.0)
+    out
+}
+
+/// Whether the two charts fit beside each other.
+fn side_by_side(z: Sizes) -> bool { z.wide }
+
+fn total_h(rows: Vec<Row>) -> f32 { if rows.len() == 0 { 0.0 } else { let r = rows[rows.len() - 1]; r.y + r.h } }
+
+/// The rows between `y` and `y + h`, as a first and an end.
+fn seen(rows: Vec<Row>, y: f32, h: f32) -> (u64, u64) {
+    let first: u64 = 0
+    while first < rows.len() && rows[first].y + rows[first].h <= y { first += 1 }
+    let end = first
+    while end < rows.len() && rows[end].y < y + h { end += 1 }
+    (first, end)
+}
+
+fn State.room(s: State) -> f32 { max0(s.w - (if s.rail { RAIL_W } else { SIDE_W }) - (if s.queue_open { QUEUE_W } else { 0.0 }) - PAD - EDGE) }
+fn State.tall(s: State) -> f32 { max0(s.h - TOP_H - BAR_H) }
+
+fn page_view(mut v: ui.View<Msg>, s: State, w: f32) {
+    let z = sizes(w - PAD - EDGE, s.room())
+    let rows = page_rows(s, z)
+    let h = s.tall()
+    let most = max0(total_h(rows) - h)
+    let y = between((s.scroll.get(s.page) ?? 0.0) - s.glide.left, 0.0, most)
+    // On whole pixels: text and pictures would otherwise round apart and shake.
+    let snapped = round_to(y, s.scale)
+    let (first, end) = seen(rows, snapped - 120.0, h + 240.0)
+    let top = if first < rows.len() { rows[first].y - snapped } else { 0.0 }
+    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 10.0, transition: .Curve(motion.SETTLE.enter) })
+    v.stack("page", ui.Box { w: pt(w), h: pt(h) }) { v =>
+        v.list("list:${s.page}", ui.Box { w: pt(w), h: pt(h), style: enter }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: rows.len() }) { v =>
+            for i in first..end {
+                let r = rows[i]
+                v.row_ix(i, ui.Box { w: pt(w), h: pt(r.h), pad: ui.Insets { left: PAD, top: 0.0, right: EDGE, bottom: 0.0 } }) { v => row_view(mut v, s, z, r) }
+            }
+        }
+        if most > 0.0 {
+            let long = max2(h * h / (h + most), 36.0)
+            let bar = v.style(ui.Style { bg: .Some(glass(0.14)), radius: 2.0 })
+            v.col("bar", ui.Box { w: pt(w), h: pt(h), align: .End, pad: ui.Insets { left: 0.0, top: 2.0 + (h - long - 4.0) * snapped / most, right: 3.0, bottom: 0.0 } }) { v =>
+                v.rect("thumb", ui.Box { w: pt(4.0), h: pt(long), style: bar })
+            }
+        }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll { dy, t: e.time_ns }), _ => .Pass } }
+}
+
+fn max2(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn round_to(y: f32, scale: f32) -> f32 { let k = if scale > 0.1 { scale } else { 1.0 }; (y * k + 0.5).to_i64().to_f32() / k }
+
+fn heading(n: u32) -> str { match n { 0 => "Library", 1 => "History", 2 => "Explore", 4 => "Settings", 5 => "Charts", _ => "Speed dial" } }
+
+fn row_view(mut v: ui.View<Msg>, s: State, z: Sizes, r: Row) {
+    match r.kind {
+        .Gap => {}
+        .Heading { n } => v.col("h", ui.Box { h: pt(r.h), justify: .Center }) { v => line(mut v, "t", heading(n), HEAVY, if n == 3 { 24.0 } else { 34.0 }, ink(TEXT), z.w) }
+        .Title { shelf } => shelf_title(mut v, s, z, shelf, r.h)
+        .Head => page_head(mut v, s, z)
+        .Tabs { n } => tabs(mut v, s, n)
+        .Dials { row } => dial_row(mut v, s, z, row)
+        .Cards { shelf } => cards(mut v, s, z, shelf, s.along.get("${s.page}/$shelf") ?? 0, true)
+        .Grid { shelf, row } => cards(mut v, s, z, shelf, row * z.cards, false)
+        .Songs { shelf, row } => songs(mut v, s, z, shelf, row)
+        .Song { ix } => {
+            if s.pages.get_view(s.page) is .Some(p) { if ix < p.tracks.len() { track_row(mut v, s, "s", p.tracks[ix], z.w, .PlaySong { shelf: -1, ix }, RowAs { numbered: s.page.starts_with("album"), ix }) } }
+        }
+        .ChartHead => chart_head(mut v, s, z)
+        .ChartHead2 => chart_title(mut v, s, "w", "Top Global", false, z.w)
+        .Chart { ix, both, world } => chart_row(mut v, s, z, ix, both, world)
+        .Setting { n } => setting(mut v, s, z, n)
+        .Wait { n } => wait_row(mut v, n)
+        .Note => {
+            let why = s.failed.get(s.page) ?? (if s.page.starts_with("search") { "Nothing found." } else { "Nothing here yet." })
+            v.col("n", ui.Box { h: pt(r.h), justify: .Center }) { v => line(mut v, "t", why, MEDIUM, 14.0, ink(DIM), z.w) }
+        }
+    }
+}
+
+/// A song that hasn't arrived: it fades in, so quick answers never show it.
+fn wait_row(mut v: ui.View<Msg>, n: u64) {
+    let a = v.spring("wait", 1.0, motion.DRIFT)
+    let bar = v.style(ui.Style { bg: .Some(glass(0.05 * a)), radius: 6.0 })
+    v.row("w", ui.Box { h: pt(SONG_H), align: .Center, gap: 14.0 }) { v =>
+        v.rect("a", ui.Box { w: pt(40.0), h: pt(40.0), style: bar })
+        v.rect("b", ui.Box { w: pt(180.0 + (n % 4).to_f32() * 34.0), h: pt(12.0), style: bar })
+    }
+}
+
+fn shelf_title(mut v: ui.View<Msg>, s: State, z: Sizes, shelf: u64, h: f32) {
+    let .Some(p) = s.pages.get_view(s.page) else { return }
+    if shelf >= p.shelves.len() { return }
+    let sh = p.shelves[shelf]
+    let key = "${s.page}/$shelf"
+    let at = s.along.get(key) ?? 0
+    let step = if sh.cards.len() > 0 { z.cards } else { z.columns * 4 }
+    let count = if sh.cards.len() > 0 { sh.cards.len() } else { sh.tracks.len() }
+    v.row("t", ui.Box { h: pt(h), align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { v =>
+        v.col("n", ui.Box { w: .Fill }) { v =>
+            if sh.strap.len() > 0 { line(mut v, "s", sh.strap, MEDIUM, 12.0, ink(DIM), z.w - 90.0) }
+            line(mut v, "t", sh.title, HEAVY, 24.0, ink(TEXT), z.w - 90.0)
+        }
+        if count > step {
+            let last = if sh.cards.len() > 0 { count - step } else { ((count - 1) / step) * step }
+            button(mut v, "l", I_LEFT, 32.0, 18.0, if at > 0 { ink(DIM) } else { glass(0.18) }, .Along { shelf: key.clone(), to: at.saturating_sub(step) })
+            button(mut v, "r", I_RIGHT, 32.0, 18.0, if at < last { ink(DIM) } else { glass(0.18) }, .Along { shelf: key, to: if at + step > last { last } else { at + step } })
+        }
+    }
+}
+
+fn cards(mut v: ui.View<Msg>, s: State, z: Sizes, shelf: u64, from: u64, slides: bool) {
+    let .Some(p) = s.pages.get_view(s.page) else { return }
+    if shelf >= p.shelves.len() { return }
+    let sh = p.shelves[shelf]
+    let moving = slides && s.sliding == "${s.page}/$shelf"
+    v.row("c", ui.Box { gap: GAP, h: pt(z.card + COVER_H) }) { v =>
+        for i in from..from + z.cards { if i < sh.cards.len() { card(mut v, s, sh.cards[i], shelf, i, z.card, moving) } }
+    }
+}
+
+fn card(mut v: ui.View<Msg>, s: State, c: Card, shelf: u64, ix: u64, side: f32, moving: bool) {
+    let round = c.kind is .Artist
+    let st = v.style(ui.Style { animate: moving, fade_enter: moving, transition: if moving { .Curve(motion.REFLOW.enter) } else { .Inherit } })
+    // A fill only while pointed at: one that is there but clear costs the GPU as much as a seen one.
+    let veil = v.style(ui.Style { hover_bg: .Some(shade(0.35)), radius: if round { side * 0.5 } else { 8.0 }, inherit_hover: true })
+    v.col_at("card", ix, ui.Box { w: pt(side), h: pt(side + COVER_H), gap: 3.0, style: st, align: if round { .Center } else { .Start } }) { v =>
+        v.stack("art", ui.Box { w: pt(side), h: pt(side) }) { v =>
+            cover(mut v, s, "p", c.thumb, side, if round { side * 0.5 } else { 8.0 })
+            v.rect("over", ui.Box { w: pt(side), h: pt(side), style: veil })
+            if c.kind is .Song { let show = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true }); play_mark(mut v, "m", side, 26.0, false, glass(1.0), show) }
+        }
+        v.spacer("g", .Fill, pt(5.0))
+        line(mut v, "t", c.title, SEMI, 14.5, ink(TEXT), side)
+        line(mut v, "s", c.subtitle, REGULAR, 13.0, ink(DIM), side)
+    }
+    v.on_click(.OpenCard { shelf, ix })
+    v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: card_menu(c, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(.Scroll { dy, t: e.time_ns }), _ => .Pass } }
+}
+
+fn card_menu(c: Card, x: f32, y: f32) -> Menu { Menu { x, y, track: c.track.clone(), card: c.clone(), song: c.kind is .Song, dial: c.dial, lists: false } }
+fn track_menu(t: Track, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: Card { id: t.id.clone(), title: t.title.clone() }, song: true, dial: true, lists: false } }
+
+fn songs(mut v: ui.View<Msg>, s: State, z: Sizes, shelf: u64, row: u64) {
+    let .Some(p) = s.pages.get_view(s.page) else { return }
+    if shelf >= p.shelves.len() { return }
+    let sh = p.shelves[shelf]
+    let from = s.along.get("${s.page}/$shelf") ?? 0
+    v.row("c", ui.Box { gap: 20.0, h: pt(SONG_H) }) { v =>
+        for c in 0..z.columns {
+            let i = from + c * 4 + row
+            if i < sh.tracks.len() { track_row(mut v, s, "k$c", sh.tracks[i], z.column, .PlaySong { shelf: shelf.to_i64(), ix: i }, RowAs {}) }
+        }
+    }
+}
+
+/// What a song's row is part of.
+@derive(Copy)
+struct RowAs { rank: u64 = 0, numbered: bool = false, queued: bool = false, ix: u64 = 0 }
+
+/// A song: cover, name, artists, then what room allows.
+fn track_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move msg: Msg, as_: RowAs) {
+    if as_.rank > 0 {
+        v.row(key, ui.Box { w: pt(w), h: pt(SONG_H) }) { v =>
+            rank_view(mut v, as_.rank, t.move_)
+            song_row(mut v, s, "s", t, w - 58.0, move msg, as_)
+        }
+        return
+    }
+    song_row(mut v, s, key, t, w, move msg, as_)
+}
+
+priv fn song_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move msg: Msg, as_: RowAs) {
+    let here = if as_.queued { as_.ix == s.at } else { t.id.len() > 0 && t.id == s.playing_id() }
+    let liked = s.likes(t.id)
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(glass(if here { 0.07 } else { 0.0 })), hover_bg: .Some(glass(if here { 0.12 } else { 0.07 })) })
+    let faded = v.style(ui.Style { opacity: if liked && !as_.queued { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    let lead: f32 = if as_.numbered { 46.0 } else { 64.0 }
+    // The text's room, before the heart, the time and the menu.
+    let avail = max0(w - lead - 131.0)
+    let wide = avail > 520.0
+    let album = t.album.name.len() > 0 && !as_.numbered
+    let plays = t.plays.len() > 0
+    let name_w = if !wide { avail } else if album { avail * 0.5 } else if plays { avail * 0.82 } else { avail }
+    v.col(key, ui.Box { w: pt(w), h: pt(SONG_H) }) { v =>
+        v.row("b", ui.Box { w: pt(w), h: pt(56.0), align: .Center, style: st }) { v =>
+            v.spacer("p", pt(10.0), pt(1.0))
+            if as_.numbered { v.row("num", ui.Box { w: pt(24.0), h: pt(40.0), align: .Center, justify: .Center }) { v => if here { bars(mut v, s, 16.0, ink(s.accent)) } else { line(mut v, "n", "${as_.ix + 1}", REGULAR, 14.0, ink(DIM), 24.0) } } }
+            else {
+                let veil = v.style(ui.Style { bg: .Some(shade(if here { 0.45 } else { 0.5 })), radius: 5.0, opacity: if here { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                v.stack("art", ui.Box { w: pt(40.0), h: pt(40.0) }) { v =>
+                    cover(mut v, s, "p", t.thumb, 40.0, 5.0)
+                    v.row("over", ui.Box { w: pt(40.0), h: pt(40.0), align: .Center, justify: .Center, style: veil }) { v => if here { bars(mut v, s, 20.0, glass(1.0)) } else { play_mark(mut v, "m", 40.0, 14.0, false, glass(1.0), ui.StyleId.none()) } }
+                }
+            }
+            v.spacer("g", pt(if as_.numbered { 12.0 } else { 14.0 }), pt(1.0))
+            v.col("n", ui.Box { w: pt(name_w), gap: 0.0 }) { v =>
+                line(mut v, "t", t.title, SEMI, 14.5, if here { ink(s.accent) } else { ink(TEXT) }, name_w - 10.0)
+                let by = if as_.numbered { "" } else { t.artist_line() }
+                // Long artist lists give way to the count, not the other way round.
+                let sub = if plays && !wide { let tail = if by.len() > 0 { " • ${t.plays}" } else { t.plays.clone() }; let f = font(REGULAR, 13.0); "${cut(mut v, by, f, name_w - 12.0 - v.measure_text(tail, f))}$tail" } else { by }
+                if sub.len() > 0 { line(mut v, "a", sub, REGULAR, 13.0, ink(DIM), name_w - 10.0) }
+            }
+            if wide && album { line(mut v, "al", t.album.name, REGULAR, 13.5, ink(DIM), avail * (if plays { 0.31 } else { 0.49 })); v.spacer("ag", pt(avail * 0.01), pt(1.0)) }
+            if wide && plays { line(mut v, "pl", t.plays, REGULAR, 13.5, ink(DIM), avail * 0.18) }
+            v.row("like", ui.Box { w: pt(28.0), h: pt(40.0), align: .Center, justify: .Center, style: faded }) { v => heart(mut v, "h", 28.0, 14.0, liked, ink(DIM), .Like { track: t.clone() }) }
+            let time = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(REGULAR, 13.0) }, color: .Some(ink(DIM)), text_align: .Some(.Right) })
+            let long = if t.secs > 0 { clock(t.secs.to_u64()) } else { "" }
+            if as_.queued && !here {
+                // Pointed at, the time gives its place to taking the song out.
+                let gone = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
+                let out = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+                v.stack("end", ui.Box { w: pt(52.0), h: pt(30.0) }) { v =>
+                    v.row("tm", ui.Box { w: pt(52.0), h: pt(30.0), align: .Center, style: gone }) { v => v.text_box("d", long, pt(52.0), pt(18.0), time) }
+                    v.row("x", ui.Box { w: pt(52.0), h: pt(30.0), align: .Center, justify: .End, style: out }) { v => button(mut v, "b", I_X, 28.0, 15.0, ink(DIM), .QueueRemove { ix: as_.ix }) }
+                }
+            } else { v.text_box("d", long, pt(52.0), pt(18.0), time) }
+            v.spacer("mg", pt(16.0), pt(1.0))
+            let more = v.style(ui.Style { font: font(ICONS, 18.0), color: .Some(ink(DIM)), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+            let more_bg = v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass(0.16)) })
+            v.row("more", ui.Box { w: pt(30.0), h: pt(30.0), align: .Center, justify: .Center, style: more_bg }) { v => v.text("i", I_MORE, more) }
+            v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuAt { menu: track_menu(t, e.rect.x + e.rect.w - 260.0, e.rect.y + e.rect.h + 4.0) }), .Wheel { dy, .. } => .Send(if as_.queued { .QueueScroll { dy, t: e.time_ns } } else { .Scroll { dy, t: e.time_ns } }), _ => .Pass } }
+        }
+        v.on_click(move msg)
+        v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: track_menu(t, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(if as_.queued { .QueueScroll { dy, t: e.time_ns } } else { .Scroll { dy, t: e.time_ns } }), _ => .Pass } }
+    }
+}
+
+priv fn wave(t: f32, side: f32, on: f32, a: f32, b: f32, off: f32, rest: f32) -> f32 {
+    let x = 0.5 + 0.3 * std.f32.sin(t * a + off) + 0.2 * std.f32.sin(t * b + off * 1.7)
+    max2(side * (rest + (0.3 + 0.7 * between(x, 0.0, 1.0) - rest) * on), side * 0.22)
+}
+
+/// The playing row's bars: two slow waves each, so the motion doesn't visibly repeat. They
+/// settle low when paused.
+fn bars(mut v: ui.View<Msg>, s: State, side: f32, color: ui.Color) {
+    let on = v.spring("eq", if s.playing { 1.0 } else { 0.0 }, motion.REFLOW)
+    let w = side * 0.22
+    let st = v.style(ui.Style { bg: .Some(color), radius: w * 0.5 })
+    v.row("eq", ui.Box { h: pt(side), align: .End, gap: w * 0.75 }) { v =>
+        v.rect("a", ui.Box { w: pt(w), h: pt(wave(s.beat, side, on, 4.1, 2.3, 0.0, 0.35)), style: st })
+        v.rect("b", ui.Box { w: pt(w), h: pt(wave(s.beat, side, on, 3.3, 5.2, 1.9, 0.6)), style: st })
+        v.rect("c", ui.Box { w: pt(w), h: pt(wave(s.beat, side, on, 4.7, 2.9, 3.7, 0.45)), style: st })
+    }
+}
+
+fn heart(mut v: ui.View<Msg>, key: str, box: f32, size: f32, on: bool, lit: ui.Color, move msg: Msg) {
+    // A new like pops: the heart swells past its size and comes back.
+    let k = v.spring("pop:$key", if on { 1.0 } else { 0.0 }, motion.POP)
+    let st = v.style(ui.Style { corners: .Circle, hover_bg: .Some(glass(0.1)), scale: 0.88 + 0.12 * (if on { k } else { 1.0 }) })
+    let i = v.style(ui.Style { font: font(ICONS, size), color: .Some(ui.Color.mix_srgb(ink(DIM), lit, between(k, 0.0, 1.0))) })
+    v.row(key, ui.Box { w: pt(box), h: pt(box), align: .Center, justify: .Center, style: st }) { v => v.text("i", if on { I_LOVED } else { I_HEART }, i) }
+    v.on_click(move msg)
+}
+
+fn rank_view(mut v: ui.View<Msg>, rank: u64, moved: str) {
+    let num = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(SEMI, 15.0) }, color: .Some(ink(TEXT)), text_align: .Some(.Right) })
+    let dot = v.style(ui.Style { bg: .Some(ink(DIM)), corners: .Circle })
+    v.row("r", ui.Box { w: pt(58.0), h: pt(56.0), align: .Center }) { v =>
+        v.row("m", ui.Box { w: pt(20.0), h: pt(20.0), align: .Center, justify: .Center }) { v =>
+            match moved {
+                "up" => glyph(mut v, "i", I_RISEN, 14.0, 11.0, ink(0x34C759))
+                "down" => glyph(mut v, "i", I_FALLEN, 14.0, 11.0, ink(0xFF453A))
+                _ => v.rect("i", ui.Box { w: pt(5.0), h: pt(5.0), style: dot })
+            }
+        }
+        v.text_box("n", "$rank", pt(24.0), pt(21.0), num)
+    }
+}
+
+fn chart_title(mut v: ui.View<Msg>, s: State, key: str, name: str, swaps: bool, w: f32) {
+    v.row(key, ui.Box { w: pt(w), h: pt(95.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { v =>
+        let st = v.style(ui.Style { font: font(HEAVY, 24.0) })
+        v.text("t", name, st)
+        if swaps {
+            let round = v.style(ui.Style { corners: .Circle, bg: .Some(glass(0.06)), hover_bg: .Some(glass(0.14)) })
+            v.row("swap", ui.Box { w: pt(26.0), h: pt(26.0), style: round }) { v => glyph(mut v, "i", I_DOWN, 26.0, 16.0, ink(DIM)) }
+            v.on_click(.Country)
+        }
+    }
+}
+
+fn chart_head(mut v: ui.View<Msg>, s: State, z: Sizes) {
+    let name = "Top ${if s.at_home { country_name(s.country) } else { "United States" }}"
+    let half = (z.w - 48.0) * 0.5
+    if !side_by_side(z) { chart_title(mut v, s, "a", name, s.country != "US", z.w); return }
+    v.row("h", ui.Box { h: pt(95.0) }) { v =>
+        chart_title(mut v, s, "a", name, s.country != "US", half + 48.0)
+        chart_title(mut v, s, "b", "Top Global", false, half)
+    }
+}
+
+/// The few settings this app has of its own; the sign-in is the Rust app's.
+const SETTINGS: [(str, str, str); 3] = [
+    ("autoplay", "Autoplay", "Similar songs after the queue ends"), ("level", "Normalize volume", "Loud songs are turned down to YouTube's level")
+    ("moving", "Moving background", "The playing cover's colors drift while music plays")
+]
+
+fn setting(mut v: ui.View<Msg>, s: State, z: Sizes, n: u64) {
+    let (key, name, about) = SETTINGS[n]
+    let on = match key { "autoplay" => s.autoplay, "level" => s.level, _ => s.moving }
+    let w = if z.w > 640.0 { 640.0 } else { z.w }
+    let k = v.spring("k", if on { 1.0 } else { 0.0 }, motion.SWIFT)
+    let row = v.style(ui.Style { radius: 10.0, hover_bg: .Some(glass(0.05)) })
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.mix_srgb(glass(0.16), ink(s.accent), k)) })
+    let knob = v.style(ui.Style { corners: .Circle, bg: .Some(glass(1.0)) })
+    v.row("s", ui.Box { w: pt(w), h: pt(58.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), style: row }) { v =>
+        v.col("n", ui.Box { w: pt(w - 90.0), gap: 1.0 }) { v =>
+            line(mut v, "t", name, SEMI, 14.5, ink(TEXT), w - 90.0)
+            line(mut v, "a", about, REGULAR, 13.0, ink(DIM), w - 90.0)
+        }
+        v.row("w", ui.Box { w: pt(40.0), h: pt(24.0), align: .Center, pad: ui.Insets { left: 3.0 + 16.0 * k, top: 0.0, right: 0.0, bottom: 0.0 }, style: track }) { v => v.rect("k", ui.Box { w: pt(18.0), h: pt(18.0), style: knob }) }
+    }
+    v.on_click(.Set { what: key.clone() })
+}
+
+fn country_name(code: str) -> str { match code { "IN" => "India", "US" => "United States", "GB" => "United Kingdom", "CA" => "Canada", "AU" => "Australia", "DE" => "Germany", "FR" => "France", "JP" => "Japan", _ => code.clone() } }
+
+priv fn chart_song(mut v: ui.View<Msg>, s: State, w: f32, ix: u64, name: str, page: str, shelf: i64) {
+    v.row(name, ui.Box { w: pt(w), h: pt(SONG_H) }) { v =>
+        if s.pages.get_view(page) is .Some(p) { if ix < p.tracks.len() { track_row(mut v, s, "s", p.tracks[ix], w, .PlaySong { shelf, ix }, RowAs { rank: ix + 1, ix }) } }
+    }
+}
+
+fn chart_row(mut v: ui.View<Msg>, s: State, z: Sizes, ix: u64, both: bool, world: bool) {
+    if !both { chart_song(mut v, s, z.w, ix, "a", if world { "charts:ZZ" } else { "charts:${s.place()}" }, if world { -3 } else { -2 }); return }
+    let half = (z.w - 48.0) * 0.5
+    let rule = v.style(ui.Style { bg: .Some(glass(0.12)) })
+    v.row("c", ui.Box { h: pt(SONG_H) }) { v =>
+        chart_song(mut v, s, half, ix, "a", "charts:${s.place()}", -2)
+        v.spacer("g", pt(23.5), pt(1.0))
+        v.rect("rule", ui.Box { w: pt(1.0), h: pt(SONG_H), style: rule })
+        v.spacer("h", pt(23.5), pt(1.0))
+        chart_song(mut v, s, half, ix, "b", "charts:ZZ", -3)
+    }
+}
+
+fn tabs(mut v: ui.View<Msg>, s: State, n: u32) {
+    let q = if n == 1 { key_id(s.page) } else { "" }
+    let names: Vec<(str, str)> = if n == 0 { [("Playlists", "library:playlists"), ("Albums", "library:albums"), ("Artists", "library:artists")] }
+        else { [("Songs", "search:$q"), ("Albums", "search-albums:$q"), ("Artists", "search-artists:$q"), ("Playlists", "search-playlists:$q")] }
+    v.row("tabs", ui.Box { gap: 8.0, h: pt(40.0), align: .Center }) { v =>
+        for (name, key) in names { pill(mut v, name, name, s.page == key, .Go { key: key.clone() }) }
+    }
+}
+
+/// An album's, playlist's or artist's header.
+fn page_head(mut v: ui.View<Msg>, s: State, z: Sizes) {
+    let .Some(p) = s.pages.get_view(s.page) else { return }
+    let artist = s.page.starts_with("artist")
+    let side: f32 = if artist { 160.0 } else { 190.0 }
+    let w = max0(z.w - side - 28.0)
+    v.row("head", ui.Box { h: pt(side), gap: 28.0, align: .Center }) { v =>
+        cover(mut v, s, "p", p.thumb, side, if artist { side * 0.5 } else { 12.0 })
+        v.col("t", ui.Box { w: pt(w), gap: 8.0 }) { v =>
+            line(mut v, "t", if s.page == "liked" { "Liked songs" } else { p.title.clone() }, HEAVY, 30.0, ink(TEXT), w)
+            if p.subtitle.len() > 0 { line(mut v, "s", p.subtitle, MEDIUM, 14.0, ink(DIM), w) }
+            v.spacer("g", .Fill, pt(6.0))
+            if p.tracks.len() > 0 {
+                v.row("b", ui.Box { gap: 10.0 }) { v =>
+                    big_button(mut v, "play", "", "Play", true, .PlayAll { shuffle: false })
+                    big_button(mut v, "mix", I_SHUFFLE, "Shuffle", false, .PlayAll { shuffle: true })
+                }
+            }
+        }
+    }
+}
+
+fn big_button(mut v: ui.View<Msg>, key: str, icon: str, label: str, full: bool, move msg: Msg) {
+    let fg = if full { ink(BG) } else { ink(TEXT) }
+    let st = v.style(ui.Style { corners: .Capsule, pad: ui.Insets.xy(18.0, 0.0), bg: .Some(if full { ink(TEXT) } else { glass(0.1) }), hover_bg: .Some(if full { ui.Color.from_rgb(0xFFFFFF, 1.0) } else { glass(0.17) }) })
+    let text = v.style(ui.Style { font: font(SEMI, 14.0), color: .Some(fg) })
+    v.row(key, ui.Box { w: .Hug, h: pt(40.0), align: .Center, gap: 8.0, style: st }) { v =>
+        if icon.len() > 0 { glyph(mut v, "i", icon, 18.0, 16.0, fg) } else { play_mark(mut v, "i", 18.0, 14.0, false, fg, ui.StyleId.none()) }
+        v.text("t", label, text)
+    }
+    v.on_click(move msg)
+}
+
+/// Speed dial: two full rows, played with 1 to 9, dragged into any order.
+fn dial_row(mut v: ui.View<Msg>, s: State, z: Sizes, row: u64) {
+    let all = s.dials()
+    let settle = v.style(ui.Style { animate: s.sliding == "dials", transition: if s.sliding == "dials" { .Curve(motion.REFLOW.enter) } else { .Inherit } })
+    v.row("d", ui.Box { gap: 12.0, h: pt(z.dial) }) { v =>
+        for c in 0..z.dials {
+            let n = row * z.dials + c
+            if n < all.len() { dial(mut v, s, all[n], n, z, settle) }
+        }
+    }
+}
+
+fn dial(mut v: ui.View<Msg>, s: State, c: Card, n: u64, z: Sizes, settle: ui.StyleId) {
+    let side = z.dial
+    let dragged = s.drag is .Some(n0) && n0 == n
+    let target = s.drag is .Some(n1) && n1 != n && s.drag_over == n
+    let here = c.kind is .Song && c.id == s.playing_id()
+    let wash = v.style(ui.Style { radius: 10.0, gradient: .Some(ui.Gradient { from: shade(0.0), to: shade(0.78), vertical: true }) })
+    let veil = v.style(ui.Style { hover_bg: .Some(shade(0.28)), radius: 10.0, inherit_hover: true })
+    let show = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    let pin = v.style(ui.Style { opacity: if c.pinned { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    let badge = v.style(ui.Style { corners: .Circle, bg: .Some(shade(0.55)), hover_bg: .Some(shade(0.8)) })
+    let ring = v.style(ui.Style { radius: 10.0, border_w: 2.5, border: .Some(ink(s.accent)) })
+    let gone = v.style(ui.Style { opacity: if dragged { 0.28 } else { 1.0 } })
+    let id = c.id
+    v.stack("dial:$id", ui.Box { w: pt(side), h: pt(side), style: settle }) { v =>
+        v.stack("all", ui.Box { w: pt(side), h: pt(side), style: gone }) { v =>
+            cover(mut v, s, "p", c.thumb, side, 10.0)
+            v.rect("wash", ui.Box { w: pt(side), h: pt(side), style: wash })
+            v.rect("veil", ui.Box { w: pt(side), h: pt(side), style: veil })
+            v.col("name", ui.Box { w: pt(side), h: pt(side), justify: .End, pad: ui.Insets.all(10.0) }) { v => line(mut v, "t", c.title, SEMI, 13.0, glass(1.0), side - 20.0) }
+            if here { play_mark(mut v, "on", side, 24.0, s.playing, glass(1.0), ui.StyleId.none()) } else { play_mark(mut v, "m", side, 24.0, false, glass(1.0), show) }
+            v.row("top", ui.Box { w: pt(side), h: pt(40.0), justify: .SpaceBetween, pad: ui.Insets.all(6.0) }) { v =>
+                v.row("key", ui.Box { w: pt(22.0), h: pt(22.0), style: show }) { v =>
+                    if n < 9 { let ks = v.style(ui.Style { font: font(SEMI, 11.0), color: .Some(glass(1.0)) }); v.row("k", ui.Box { w: pt(22.0), h: pt(22.0), align: .Center, justify: .Center, style: badge }) { v => v.text("t", "${n + 1}", ks) } }
+                }
+                v.row("pin", ui.Box { w: pt(24.0), h: pt(24.0), style: pin }) { v =>
+                    if c.dial {
+                        v.row("b", ui.Box { w: pt(24.0), h: pt(24.0), align: .Center, justify: .Center, style: badge }) { v => glyph(mut v, "i", I_PIN, 14.0, 12.0, glass(1.0)) }
+                        v.on_click(.DialPin { n })
+                    }
+                }
+            }
+            if target { v.rect("ring", ui.Box { w: pt(side), h: pt(side), style: ring }) }
+        }
+    }
+    v.on_click(.Dial { n })
+    let shown = s.dials().len()
+    v.on_drag { e =>
+        let far = e.dx * e.dx + e.dy * e.dy > 64.0
+        let step = side + 12.0
+        let col = (e.dx + e.start_x - e.rect.x + step * (n % z.dials).to_f32()) / step
+        let rw = (e.dy + e.start_y - e.rect.y + step * (n / z.dials).to_f32()) / step
+        let over = (if rw >= 1.0 { z.dials } else { 0 }) + between(col, 0.0, z.dials.to_f32() - 0.01).to_u64()
+        match e.kind {
+            .Move => if far { .Some(.DialDrag { n, x: e.x, y: e.y, over: if over < shown { over } else { n } }) } else { .None }
+            .End => .Some(.DialDrop)
+            .Cancel => .Some(.Escape)
+            _ => .None
+        }
+    }
+    v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: card_menu(c, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(.Scroll { dy, t: e.time_ns }), _ => .Pass } }
+}

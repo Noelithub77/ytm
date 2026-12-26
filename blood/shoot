@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs the app offscreen and silent, away from the desktop and never writing to the account:
+# ./shoot DATA_DIR STEP...  (steps are in app/ui/main.blood)
+data=$1; shift
+YTM_BLOOD_DATA_DIR="$data" YTM_NO_DESKTOP=1 YTM_AO=null YTM_READ_ONLY=1 \
+  timeout "${YTM_TIMEOUT:-60}" "$(dirname "$0")/target/ytm-blood" --script "$@"

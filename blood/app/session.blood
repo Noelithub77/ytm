@@ -1,0 +1,102 @@
+/// The Google sign-in, shared with the Rust app through its keyring entry.
+namespace ytm
+
+/// `Session` in `src/webmusic.rs`, field for field: the Rust app reads what is saved here.
+@derive(Eq, std.Json)
+struct Session {
+    cookie: str = ""
+    session_index: u32 = 0
+    page_id: Option<str> = .None
+    cache_id: str = ""
+    visitor_data: Option<str> = .None
+}
+
+fn Session.load() -> Session needs { Host } {
+    let b = Vec.filled<u8>(64 * 1024, 0)
+    let n = Host.secret_load(mut b)
+    std.json.decode<Session>(text_of(b, n)) ?? Session {}
+}
+
+fn Session.signed_in(s: Session) -> bool { s.cookie.len() > 0 }
+
+fn Session.get(s: Session, name: str) -> str {
+    for kv in s.cookie.split(";") {
+        let t = kv.trim()
+        let eq = t.find("=") ?? 0
+        if eq > 0 && t[0..eq] == name { return t[eq + 1..t.len()].clone() }
+    }
+    ""
+}
+
+/// The header lines that sign a request to `origin`.
+fn Session.sign(s: Session, origin: str, now_s: u64, mut head: str) needs { Host } {
+    let auth: str = ""
+    let kinds: Vec<(str, str)> = [("SAPISIDHASH", "SAPISID"), ("SAPISID1PHASH", "__Secure-1PAPISID"), ("SAPISID3PHASH", "__Secure-3PAPISID")]
+    for i in 0..kinds.len() {
+        let sid = s.get(kinds[i].1)
+        if sid.len() == 0 { continue }
+        let b = Vec.filled<u8>(40, 0)
+        let n = Host.sha1_hex("$now_s $sid $origin", mut b)
+        if auth.len() > 0 { auth.push(" ") }
+        auth.push("${kinds[i].0} ${now_s}_${text_of(b, n)}")
+    }
+    head.push("Cookie: ${s.cookie}\nAuthorization: $auth\nX-Goog-AuthUser: ${s.session_index}\n")
+    if s.page_id is .Some(p) { head.push("X-Goog-PageId: $p\n") }
+}
+
+priv fn attr(line: str, key: str) -> str {
+    let first = true
+    for part in line.split(";") {
+        if first { first = false; continue }
+        let t = part.trim()
+        let eq = t.find("=") ?? 0
+        if eq > 0 && std.text.lower(t[0..eq]) == key { return t[eq + 1..t.len()].clone() }
+    }
+    ""
+}
+
+/// Takes in cookies Google replaced (`Session::updated` in the Rust app): only
+/// youtube.com-wide ones, and never a deletion. True when something changed.
+fn Session.take(mut s: Session, lines: str, year: u64) -> bool {
+    let changed = false
+    for line in lines.split("\n") {
+        let end = line.find(";") ?? line.len()
+        let kv = line[0..end].trim()
+        let eq = kv.find("=") ?? 0
+        if eq == 0 { continue }
+        let name = kv[0..eq].clone()
+        let value = kv[eq + 1..kv.len()].clone()
+        let domain = std.text.lower(attr(line, "domain"))
+        if domain != ".youtube.com" && domain != "youtube.com" { continue }
+        let age = attr(line, "max-age")
+        if value.len() == 0 || age == "0" || age.starts_with("-") { continue }
+        let expires = attr(line, "expires").replace("-", " ")
+        let gone = false
+        for w in expires.split(" ") { if w.len() == 4 { if (std.num.parse_u64(w) ?? year) < year { gone = true } } }
+        if gone { continue }
+        let out: str = ""
+        let found = false
+        for old in s.cookie.split(";") {
+            let t = old.trim()
+            if t.len() == 0 { continue }
+            if out.len() > 0 { out.push("; ") }
+            let e = t.find("=") ?? 0
+            if e > 0 && t[0..e] == name {
+                found = true
+                if t[e + 1..t.len()] != value { changed = true }
+                out.push("$name=$value")
+            } else { out.push(t) }
+        }
+        if !found { out.push("; $name=$value"); changed = true }
+        s.cookie = out
+    }
+    changed
+}
+
+test "a replaced cookie is taken in, and deletions and other sites' cookies are not" {
+    let s = Session { cookie: "SID=a; SAPISID=b" }
+    assert !s.take(" SID=; Domain=.youtube.com; Expires=Thu, 01-Jan-1970 00:00:00 GMT\n SID=x; Domain=.google.com\n SAPISID=gone; Domain=.youtube.com; Max-Age=0", 2026)
+    assert s.cookie == "SID=a; SAPISID=b"
+    assert s.take(" SID=c; Domain=.youtube.com; Expires=Sat, 26-Dec-2027 00:00:00 GMT; Path=/\n SIDCC=d; Domain=.youtube.com", 2026)
+    assert s.cookie == "SID=c; SAPISID=b; SIDCC=d"
+}

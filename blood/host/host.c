@@ -1,0 +1,192 @@
+#include "host.h"
+#include <dirent.h>
+#include <inttypes.h>
+#include <linux/perf_event.h>
+#include <sys/syscall.h>
+#include <openssl/evp.h>
+#include <libsecret/secret.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static int wake = -1;
+
+char *host_dup(const uint8_t *s, size_t n) {
+    char *d = malloc(n + 1);
+    if (!d) return NULL;
+    if (n) memcpy(d, s, n);
+    d[n] = 0;
+    return d;
+}
+
+const char *host_data_dir(void) {
+    static char dir[PATH_MAX];
+    if (!dir[0]) {
+        const char *own = getenv("YTM_BLOOD_DATA_DIR"), *x = getenv("XDG_DATA_HOME");
+        if (own && *own) snprintf(dir, sizeof dir, "%s", own);
+        else if (x && *x) snprintf(dir, sizeof dir, "%s/ytm-blood", x);
+        else snprintf(dir, sizeof dir, "%s/.local/share/ytm-blood", getenv("HOME"));
+        mkdir(dir, 0700);
+    }
+    return dir;
+}
+
+int32_t ytmh_start(void) {
+    host_data_dir();
+    wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (wake < 0) return -1;
+    store_start(); // without a disk cache everything still loads, only slower
+    if (image_start() || net_start() || player_start()) return -1;
+    desktop_start(); // without a session bus the app still plays
+    return 0;
+}
+
+void ytmh_stop(void) {
+    desktop_stop();
+    player_stop();
+    net_stop();
+    image_stop();
+    store_stop();
+}
+
+int32_t ytmh_wake_fd(void) { return wake; }
+
+uint64_t ytmh_rust_file(const uint8_t *name, size_t n, uint8_t *out, size_t cap) {
+    char path[PATH_MAX];
+    const char *own = getenv("YTM_DATA_DIR"), *x = getenv("XDG_DATA_HOME");
+    if (own && *own) snprintf(path, sizeof path, "%s/%.*s", own, (int)n, name);
+    else if (x && *x) snprintf(path, sizeof path, "%s/ytm-rs/%.*s", x, (int)n, name);
+    else snprintf(path, sizeof path, "%s/.local/share/ytm-rs/%.*s", getenv("HOME"), (int)n, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t got = fread(out, 1, cap, f);
+    fclose(f);
+    return got;
+}
+
+uint64_t ytmh_cpu_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+// Instructions this thread has run, on either kind of core: a measure that a busy machine
+// doesn't change.
+uint64_t ytmh_work(void) {
+    static int fd[2] = { -1, -1 }, tried;
+    static const char *const kinds[2] = { "/sys/devices/cpu_core/type", "/sys/devices/cpu_atom/type" };
+    uint64_t sum = 0, n;
+    for (int i = 0; i < 2; i++) {
+        if (!tried) {
+            uint64_t type = 0;
+            FILE *f = fopen(kinds[i], "r");
+            if (f) { if (fscanf(f, "%" SCNu64, &type) != 1) type = 0; fclose(f); }
+            if (type || !i) {
+                struct perf_event_attr a = { .type = PERF_TYPE_HARDWARE, .size = sizeof a, .config = type << 32 | PERF_COUNT_HW_INSTRUCTIONS, .exclude_kernel = 1, .exclude_hv = 1 };
+                fd[i] = (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, PERF_FLAG_FD_CLOEXEC);
+            }
+        }
+        if (fd[i] >= 0 && read(fd[i], &n, sizeof n) == sizeof n) sum += n;
+    }
+    tried = 1;
+    return sum;
+}
+void ytmh_wake(void) {
+    uint64_t one = 1;
+    if (wake >= 0) (void)!write(wake, &one, sizeof one);
+}
+void ytmh_wake_clear(void) {
+    uint64_t n;
+    if (wake >= 0) (void)!read(wake, &n, sizeof n);
+}
+
+// The attributes the Rust `keyring` crate stores under: service, username, target "default".
+static const SecretSchema *schema(void) {
+    static const SecretSchema s = { "org.freedesktop.Secret.Generic", SECRET_SCHEMA_DONT_MATCH_NAME,
+        { { "service", SECRET_SCHEMA_ATTRIBUTE_STRING }, { "username", SECRET_SCHEMA_ATTRIBUTE_STRING }, { NULL, 0 } } };
+    return &s;
+}
+#define ENTRY "service", "ytm-rs", "username", "google session"
+
+uint64_t ytmh_secret_load(uint8_t *out, size_t n) {
+    GError *e = NULL;
+    SecretValue *v = secret_password_lookup_binary_sync(schema(), NULL, &e, ENTRY, NULL);
+    if (e) { fprintf(stderr, "keyring: %s\n", e->message); g_error_free(e); }
+    if (!v) return 0;
+    gsize len = 0;
+    const char *s = secret_value_get(v, &len);
+    uint64_t got = len <= n ? len : 0;
+    if (got) memcpy(out, s, got);
+    secret_value_unref(v);
+    return got;
+}
+
+// Changes the secret of the entry that is there, so its other attributes stay as they are
+// and the Rust app keeps finding it.
+int32_t ytmh_secret_save(const uint8_t *s, size_t n) {
+    GError *e = NULL;
+    GHashTable *a = secret_attributes_build(schema(), ENTRY, NULL);
+    GList *items = secret_service_search_sync(NULL, schema(), a, SECRET_SEARCH_UNLOCK, NULL, &e);
+    g_hash_table_unref(a);
+    int32_t ok = 0;
+    if (items) {
+        SecretValue *v = secret_value_new((const char *)s, (gssize)n, "application/octet-stream");
+        ok = secret_item_set_secret_sync(items->data, v, NULL, &e);
+        secret_value_unref(v);
+        g_list_free_full(items, g_object_unref);
+    }
+    if (e) { fprintf(stderr, "keyring: %s\n", e->message); g_error_free(e); }
+    return ok;
+}
+
+uint64_t ytmh_sha1_hex(const uint8_t *s, size_t n, uint8_t *out, size_t out_n) {
+    uint8_t d[EVP_MAX_MD_SIZE];
+    unsigned len = 0;
+    if (out_n < 40 || !EVP_Digest(s, n, d, &len, EVP_sha1(), NULL)) return 0;
+    for (unsigned i = 0; i < 20; i++) {
+        out[i * 2] = "0123456789abcdef"[d[i] >> 4];
+        out[i * 2 + 1] = "0123456789abcdef"[d[i] & 15];
+    }
+    return 40;
+}
+
+uint64_t ytmh_timezone(uint8_t *out, size_t n) {
+    char link[PATH_MAX];
+    ssize_t len = readlink("/etc/localtime", link, sizeof link - 1);
+    const char *name = "UTC";
+    if (len > 0) {
+        link[len] = 0;
+        char *z = strstr(link, "zoneinfo/");
+        if (z) name = z + 9;
+    }
+    size_t k = strlen(name);
+    if (k > n) return 0;
+    memcpy(out, name, k);
+    return k;
+}
+
+int32_t ytmh_utc_offset_minutes(void) {
+    time_t now = time(NULL);
+    struct tm tm;
+    return localtime_r(&now, &tm) ? (int32_t)(tm.tm_gmtoff / 60) : 0;
+}
+
+// The Intel GPU's time spent on this app so far, for timing frames.
+uint64_t ytmh_gpu_us(void) {
+    DIR *d = opendir("/proc/self/fdinfo");
+    uint64_t best = 0;
+    for (struct dirent *e; d && (e = readdir(d));) {
+        char path[300], line[200];
+        snprintf(path, sizeof path, "/proc/self/fdinfo/%s", e->d_name);
+        FILE *f = fopen(path, "r");
+        uint64_t ns;
+        while (f && fgets(line, sizeof line, f)) if (sscanf(line, "drm-engine-render: %lu ns", &ns) == 1 && ns / 1000 > best) best = ns / 1000;
+        if (f) fclose(f);
+    }
+    if (d) closedir(d);
+    return best;
+}

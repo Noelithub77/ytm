@@ -1,0 +1,174 @@
+/// Colours, type, icons and the small parts every screen is made of.
+namespace ytm
+
+const BG: u32 = 0x0C0A0E
+const TEXT: u32 = 0xF2F0F5
+const DIM: u32 = 0xB2ACBA
+const FAINT: u32 = 0x827C8C
+const RED: u32 = 0xFF3048
+const SURFACE: u32 = 0x1C1820
+const MENU: u32 = 0x26222A
+
+const REGULAR: u8 = 16
+const MEDIUM: u8 = 17
+const SEMI: u8 = 18
+const HEAVY: u8 = 19
+const ICONS: u8 = 20
+
+const SIDE_W: f32 = 236.0
+const RAIL_W: f32 = 76.0
+const TOP_H: f32 = 64.0
+const BAR_H: f32 = 86.0
+const QUEUE_W: f32 = 340.0
+const QUEUE_ROW: f32 = 62.0
+const QUEUE_TOP: f32 = 96.0
+/// Left of the page, and right of it.
+const PAD: f32 = 28.0
+const EDGE: f32 = 20.0
+
+const I_HOME: str = "\u{e0f5}"
+const I_COMPASS: str = "\u{e09b}"
+const I_LIBRARY: str = "\u{e100}"
+const I_SEARCH: str = "\u{e151}"
+const I_LEFT: str = "\u{e06e}"
+const I_RIGHT: str = "\u{e06f}"
+const I_UP: str = "\u{e070}"
+const I_DOWN: str = "\u{e06d}"
+const I_BACK: str = "\u{e15f}"
+const I_NEXT: str = "\u{e160}"
+const I_SHUFFLE: str = "\u{e15e}"
+const I_REPEAT: str = "\u{e146}"
+const I_REPEAT_1: str = "\u{e1fd}"
+const I_LOUD: str = "\u{e1ab}"
+const I_QUIET: str = "\u{e1aa}"
+const I_MUTE: str = "\u{e1ac}"
+const I_HEART: str = "\u{e0f2}"
+const I_QUEUE: str = "\u{e2e0}"
+const I_MIC: str = "\u{e349}"
+const I_X: str = "\u{e1b2}"
+const I_HISTORY: str = "\u{e1f5}"
+const I_MORE: str = "\u{e0b7}"
+const I_ADD: str = "\u{e23f}"
+const I_RADIO: str = "\u{e142}"
+const I_DISC: str = "\u{e494}"
+const I_USER: str = "\u{e19f}"
+const I_MUSIC: str = "\u{e122}"
+const I_PIN: str = "\u{e259}"
+const I_UNPIN: str = "\u{e2b6}"
+const I_COPY: str = "\u{e102}"
+const I_THUMB: str = "\u{e18a}"
+const I_NAY: str = "\u{e189}"
+const I_TRASH: str = "\u{e18e}"
+const I_GEAR: str = "\u{e154}"
+const I_CHECK: str = "\u{e06c}"
+// Ours, added to the font by icons/make.py.
+const I_LOVED: str = "\u{f101}"
+const I_PLAY: str = "\u{f102}"
+const I_PAUSE: str = "\u{f103}"
+const I_CHART: str = "\u{f104}"
+const I_MENU: str = "\u{f105}"
+const I_REFRESH: str = "\u{f106}"
+const I_RISEN: str = "\u{f107}"
+const I_FALLEN: str = "\u{f108}"
+
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+/// White over the dark page and black over pictures, at the strength the eye expects: the GPU
+/// blends light linearly, where the same alpha looks far stronger.
+fn glass(a: f32) -> ui.Color {
+    let seen = 0.055 + 0.945 * a
+    let light = std.f32.pow((seen + 0.055) / 1.055, 2.4)
+    ui.Color.from_rgb(0xFFFFFF, between((light - 0.0045) / 0.9955, 0.0, 1.0))
+}
+fn shade(a: f32) -> ui.Color { ui.Color.from_rgb(0x000000, 1.0 - std.f32.pow(1.0 - a, 2.2)) }
+fn pt(x: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: x } }
+/// Inter has Latin, Greek and Cyrillic. Text with another script in it is set in that script's
+/// Noto face, whole, so its letters join as they should: first and last code point, then faces.
+const SCRIPT_FACE: u8 = 24
+const SCRIPTS: [(u32, u32, str, str); 11] = [
+    (0x0900, 0x097F, "noto/NotoSansDevanagari-Regular.ttf", "noto/NotoSansDevanagari-SemiBold.ttf")
+    (0x0980, 0x09FF, "noto/NotoSansBengali-Regular.ttf", "noto/NotoSansBengali-SemiBold.ttf")
+    (0x0A00, 0x0A7F, "noto/NotoSansGurmukhi-Regular.ttf", "noto/NotoSansGurmukhi-SemiBold.ttf")
+    (0x0A80, 0x0AFF, "noto/NotoSansGujarati-Regular.ttf", "noto/NotoSansGujarati-SemiBold.ttf")
+    (0x0B80, 0x0BFF, "noto/NotoSansTamil-Regular.ttf", "noto/NotoSansTamil-SemiBold.ttf")
+    (0x0C00, 0x0C7F, "noto/NotoSansTelugu-Regular.ttf", "noto/NotoSansTelugu-SemiBold.ttf")
+    (0x0C80, 0x0CFF, "noto/NotoSansKannada-Regular.ttf", "noto/NotoSansKannada-SemiBold.ttf")
+    (0x0D00, 0x0D7F, "noto/NotoSansMalayalam-Regular.ttf", "noto/NotoSansMalayalam-SemiBold.ttf")
+    (0x0600, 0x06FF, "noto/NotoNaskhArabic-Regular.ttf", "noto/NotoNaskhArabic-SemiBold.ttf")
+    (0x0E00, 0x0E7F, "noto/NotoSansThai-Regular.ttf", "noto/NotoSansThai-SemiBold.ttf")
+    (0x1100, 0xFFEF, "noto-cjk/NotoSansCJK-Regular.ttc", "noto-cjk/NotoSansCJK-Bold.ttc")
+]
+
+fn face_for(text: str, face: u8) -> u8 {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        // Two-byte letters from U+0600 up, or three-byte ones: anything less, Inter has.
+        if c < 0xD8 || c > 0xEF || (c > 0xDB && c < 0xE0) || i + 2 >= text.len() + (if c < 0xE0 { 1 } else { 0 }) { continue }
+        let x = (text.byte(i + 1) & 0x3F).to_u32()
+        let u = if c < 0xE0 { ((c & 0x1F).to_u32() << 6) | x } else { ((c & 0x0F).to_u32() << 12) | (x << 6) | (text.byte(i + 2) & 0x3F).to_u32() }
+        // Punctuation and symbols: the ordinary faces' business.
+        if u >= 0x2000 && u < 0x2E80 { continue }
+        for k in 0..SCRIPTS.len() { if u >= SCRIPTS[k].0 && u <= SCRIPTS[k].1 { return SCRIPT_FACE + k.to_u8() * 2 + (if face >= SEMI { 1 } else { 0 }) } }
+    }
+    face
+}
+
+fn font(face: u8, size: f32) -> ui.Font { ui.Font.sized(size, face) }
+
+/// `text` shortened to fit `w` points, with "…". A string is measured once and then cached.
+fn cut(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32) -> str {
+    if text.len() == 0 || w <= 4.0 { return "" }
+    let full = v.measure_text(text, f)
+    if full <= w { return text.clone() }
+    let n = (text.len().to_f32() * max0(w - f.size_pt * 0.9) / full).to_u64()
+    while n > 0 && !ui.utf8_is_lead(text.byte(n)) { n -= 1 }
+    "${text[0..n].trim_end()}…"
+}
+
+/// One line of text in a box `w` wide.
+fn line(mut v: ui.View<Msg>, key: str, text: str, face: u8, size: f32, color: ui.Color, w: f32) {
+    let f = font(face_for(text, face), size)
+    let shown = cut(mut v, text, f, w)
+    let st = v.style(ui.Style { font: f, color: .Some(color) })
+    v.text_box(key, shown, pt(w), pt(ceil(size * 1.4)), st)
+}
+
+fn ceil(x: f32) -> f32 { let n = x.to_u64().to_f32(); if n < x { n + 1.0 } else { n } }
+
+/// An icon centred in a square `box` wide.
+fn glyph(mut v: ui.View<Msg>, key: str, icon: str, box: f32, size: f32, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(ICONS, size), color: .Some(color) })
+    v.row(key, ui.Box { w: pt(box), h: pt(box), align: .Center, justify: .Center }) { v => v.text("i", icon, st) }
+}
+
+/// A round icon button.
+fn button(mut v: ui.View<Msg>, key: str, icon: str, box: f32, size: f32, color: ui.Color, move msg: Msg) {
+    let text = v.style(ui.Style { font: font(ICONS, size), color: .Some(color), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+    let st = v.style(ui.Style { corners: .Circle, hover_bg: .Some(glass(0.08)), pressed_bg: .Some(glass(0.14)) })
+    v.row(key, ui.Box { w: pt(box), h: pt(box), align: .Center, justify: .Center, style: st }) { v => v.text("i", icon, text) }
+    v.on_click(move msg)
+}
+
+/// Play or pause, in the middle of a square `box` wide.
+fn play_mark(mut v: ui.View<Msg>, key: str, box: f32, size: f32, playing: bool, color: ui.Color, style: ui.StyleId) {
+    let st = v.style(ui.Style { font: font(ICONS, size * 1.35), color: .Some(color) })
+    v.row(key, ui.Box { w: pt(box), h: pt(box), align: .Center, justify: .Center, style }) { v => v.text("i", if playing { I_PAUSE } else { I_PLAY }, st) }
+}
+
+/// A cover: a plain square until the picture is there, which then fades in over it.
+fn cover(mut v: ui.View<Msg>, s: State, key: str, url: str, side: f32, radius: f32) {
+    let there = if s.pics.get_view(url) is .Some(p) { p.image is .Some(_) } else { false }
+    let base = v.style(ui.Style { bg: if there { .None } else { .Some(glass(0.06)) }, radius, clip_children: true })
+    let img = v.style(ui.Style { radius, fade_enter: true })
+    v.stack(key, ui.Box { w: pt(side), h: pt(side), style: base }) { v =>
+        if s.pics.get_view(url) is .Some(p) { if p.image is .Some(id) { v.image_styled("img", ui.Size { w: side, h: side }, id, img) } }
+    }
+}
+
+/// A pill with a label, filled when it's the chosen one.
+fn pill(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { corners: .Capsule, pad: ui.Insets.xy(14.0, 0.0), bg: .Some(if on { ink(TEXT) } else { glass(0.09) }), hover_bg: .Some(if on { ink(TEXT) } else { glass(0.15) }) })
+    let text = v.style(ui.Style { font: font(SEMI, 13.0), color: .Some(if on { ink(BG) } else { ink(TEXT) }) })
+    v.row(key, ui.Box { w: .Hug, h: pt(32.0), align: .Center, style: st }) { v => v.text("t", label, text) }
+    v.on_click(move msg)
+}

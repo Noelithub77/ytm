@@ -1,0 +1,44 @@
+namespace ytm
+
+/// Swipes `moves` of `dy`, one every 7 ms, then lifts, and runs 165 Hz frames for a second.
+/// Answers with the largest step against the way it goes, how far it got by the lift, and in all.
+priv fn swipe(moves: u64, dy: f32, held_ms: u64) -> (f32, f32, f32) {
+    let g = Glide {}
+    let (to, was, worst, lifted): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    let n: u64 = 0
+    for f in 0..165 {
+        let t = f.to_f32() * 6.06
+        while n < moves && n.to_f32() * 7.0 <= t { to = g.scroll(to, 0.0, 100000.0, dy, n.to_f64() * 0.007); n += 1 }
+        // Fingers held still before lifting send a few last tiny moves.
+        if n == moves && held_ms > 0 && n.to_f32() * 7.0 <= t && f % 2 == 0 && t < (moves * 7 + held_ms).to_f32() { to = g.scroll(to, 0.0, 100000.0, 0.01, t.to_f64() / 1000.0) }
+        to = g.step(to, 0.0, 0.00606)
+        let shown = to - g.left
+        if was - shown > worst { worst = was - shown }
+        was = shown
+        if n.to_f32() * 7.0 >= t { lifted = shown }
+    }
+    (worst, lifted, was)
+}
+
+test "flick coasts on and never turns back" {
+    let (back, lifted, whole) = swipe(12, 10.0, 0)
+    assert back < 0.01
+    // 25 points every 7 ms: 300 by hand, then a quarter of a second at that speed.
+    assert lifted > 200.0 && lifted < 330.0
+    assert whole > 1050.0 && whole < 1250.0
+}
+
+test "fingers that rest before lifting throw nothing" {
+    let (_, _, whole) = swipe(12, 10.0, 80)
+    assert whole > 295.0 && whole < 315.0
+}
+
+test "a notch goes seventy points and eases" {
+    let g = Glide {}
+    let to = g.scroll(0.0, 0.0, 1000.0, 36.0, 1.0)
+    to = g.step(to, 0.0, 0.006)
+    let first = to - g.left
+    for _ in 0..120 { to = g.step(to, 0.0, 0.006) }
+    assert first > 4.0 && first < 12.0
+    assert to == 70.0 && g.left == 0.0
+}

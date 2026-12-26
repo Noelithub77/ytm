@@ -1,0 +1,114 @@
+/// Scrolling, as the Rust app has it (`src/ui/wheel.rs`): a wheel's notch glides, a touchpad's
+/// moves go straight through, and the page coasts on when the fingers lift mid-swipe.
+namespace ytm
+
+/// How far a wheel's notch goes, and what the toolkit reports for one.
+const NOTCH: f32 = 70.0
+const NOTCH_IN: f32 = 36.0
+/// Wayland's touchpad moves are small; GTK scales them the same.
+const TOUCH: f32 = 2.5
+const TAU_NOTCH: f32 = 0.06
+/// Just enough to spread the touchpad's 100 to 140 moves a second over 165 frames.
+const TAU_TOUCH: f32 = 0.01
+const TAU_COAST: f32 = 0.25
+const TOP_SPEED: f32 = 15000.0
+/// The toolkit doesn't say when fingers lift: this long without a move means they have.
+const LIFTED: f32 = 0.014
+/// A pause that ends a scroll.
+const PAUSE: f64 = 0.15
+
+/// The way still to go to where something is scrolled to. It shrinks to 1/e every `tau` seconds.
+struct Glide {
+    left: f32 = 0.0
+    tau: f32 = TAU_NOTCH
+    most: f32 = 0.0
+    coasting: bool = false
+    /// Where the coast began.
+    began: f32 = 0.0
+    /// The swipe's latest moves: when, and how far.
+    swipe: Vec<(f64, f32)> = []
+    touched: bool = false
+    quiet: f32 = 0.0
+    wheel: bool = false
+    last: f64 = -1.0
+}
+
+fn size_of(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+
+/// Takes one wheel event at second `t` and answers with where to scroll to, from `to`.
+fn Glide.scroll(mut g: Glide, to: f32, least: f32, most: f32, dy: f32, t: f64) -> f32 {
+    let shown = to - g.left
+    let fresh = t - g.last > PAUSE
+    let since = t - g.last
+    g.last = t
+    g.most = most
+    let n = size_of(dy) / NOTCH_IN
+    let whole = n > 0.9 && size_of(n - (n + 0.5).to_u64().to_f32()) < 0.001
+    if fresh || g.swipe.len() == 0 { g.wheel = whole || (g.wheel && !fresh) }
+    if g.wheel {
+        let from = if g.coasting || g.left * dy < 0.0 { shown } else { to }
+        let next = between(from + dy / NOTCH_IN * NOTCH, least, most)
+        g.left = next - shown
+        g.tau = TAU_NOTCH
+        g.coasting = false
+        g.swipe = []
+        return next
+    }
+    let d = dy * TOUCH
+    let from = to
+    if g.coasting {
+        from = shown
+        // The fingers hadn't lifted after all: what was coasted meanwhile was part of this move.
+        let gone = shown - g.began
+        if since < 0.08 && gone * d > 0.0 { d = if size_of(gone) < size_of(d) { d - gone } else { 0.0 } }
+        g.coasting = false
+    }
+    if fresh { g.swipe = [] }
+    g.swipe = [m for m in g.swipe if m.0 > t - PAUSE]
+    g.swipe.push((t, dy * TOUCH))
+    g.touched = true
+    let next = between(from + d, least, most)
+    g.left = next - shown
+    g.tau = TAU_TOUCH
+    next
+}
+
+/// Points a second over the swipe's last `span` seconds.
+priv fn Glide.speed(g: Glide, span: f64) -> f32 {
+    let end = g.swipe[g.swipe.len() - 1].0
+    let first = end
+    let far: f32 = 0.0
+    let n: u64 = 0
+    for m in g.swipe { if m.0 >= end - span { if n == 0 { first = m.0 } else { far += m.1 }; n += 1 } }
+    if n < 3 || end - first < 0.004 { return 0.0 }
+    far / (end - first).to_f32()
+}
+
+/// Moves on by `dt` seconds; answers with where to scroll to now.
+fn Glide.step(mut g: Glide, to: f32, least: f32, dt: f32) -> f32 {
+    let next = to
+    if g.touched { g.touched = false; g.quiet = 0.0 }
+    else if g.swipe.len() > 0 && !g.wheel {
+        g.quiet += dt
+        if g.quiet > LIFTED && !g.coasting {
+            // The slower of the two: fingers that stopped before lifting don't throw the page.
+            let (a, b) = (g.speed(0.05), g.speed(PAUSE))
+            let v = between(if size_of(a) < size_of(b) { a } else { b }, -TOP_SPEED, TOP_SPEED)
+            g.swipe = []
+            next = between(to + v * TAU_COAST, least, g.most)
+            let left = g.left + next - to
+            if size_of(next - to) > 2.0 && left * v > 0.0 {
+                g.began = to - g.left
+                g.left = left
+                // Near an end there's less way to go, at the same speed.
+                g.tau = left / v
+                g.coasting = true
+            } else { next = to }
+        }
+    }
+    g.left *= std.f64.exp((-dt / max2(g.tau, 0.002)).to_f64()).to_f32()
+    if size_of(g.left) < 0.3 { g.left = 0.0; g.coasting = false }
+    next
+}
+
+fn Glide.moving(g: Glide) -> bool { g.left != 0.0 || g.touched || (g.swipe.len() > 0 && g.quiet <= LIFTED) }

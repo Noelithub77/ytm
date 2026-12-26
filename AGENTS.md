@@ -26,6 +26,8 @@ The bridge's client is the `noel.shibumi.media` Omarchy shell plugin in `~/dotfi
 
 **Operating it.** `./ops --help` lists the commands. `./ops deploy` builds the `local` profile (release with thin LTO, much quicker than upstream's fat LTO) and installs it over `~/.local/lib/ytm-rs/ytm-rs`, keeping `ytm-rs.previous` (`./ops rollback`); `--restart` restarts a running app. It removes upstream's `install.txt`, which would otherwise let the app replace itself with an upstream release. The app's id stays `ytm-rs` (window class, MPRIS `org.mpris.MediaPlayer2.ytm_rs`, data folder), which Noel's Hyprland bindings use.
 
+**Blood version.** `blood/` holds the same app in Blood, installed beside this one by `./ops blood` (`ytm-blood`). Commands, layout and what keeps it smooth are in [blood/README.md](blood/README.md); what isn't ported yet is in [plan/blood-port/README.md](plan/blood-port/README.md). It speaks the bridge's line format too, so change `bridge.rs` and `blood/host/desktop.c` together.
+
 ## Upstream's notes
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change anything or open a pull request. In short:

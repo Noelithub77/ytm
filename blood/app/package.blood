@@ -1,0 +1,14 @@
+/// YouTube Music for the desktop. The C side (`host/`) is its own library, linked by `cc`.
+Package {
+    name: "ytm"
+    version: "0.1.0"
+    entry: "ytm.main"
+    ffi: Ffi { symbols: ["ytmh_*"] }
+    // Pinned past 0.0.23, whose UI package doesn't build on Linux outside its own repository.
+    // Go back to `source: .Blood` with the next release.
+    deps: [
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "ea9749b543ceef431a35fab5a88e0803a725fab2", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "ea9749b543ceef431a35fab5a88e0803a725fab2", path: "pkg/ui/app" }, allow_ffi: true }
+        Dep { name: "motion", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "ea9749b543ceef431a35fab5a88e0803a725fab2", path: "pkg/motion" } }
+    ]
+}

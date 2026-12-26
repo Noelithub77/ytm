@@ -1,0 +1,553 @@
+/// The window around the page: sidebar, search, player bar, queue, Now Playing, menus.
+namespace ytm
+
+fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
+    let (side, queue, now) = (max0(s.side_w), s.queue_w, s.now_x)
+    let bg = if s.sky[3].is_none() { v.style(ui.Style { bg: .Some(ink(BG)) }) } else { ui.StyleId.none() }
+    v.stack("root", ui.Box { w: pt(s.w), h: pt(s.h), style: bg }) { v =>
+        // Under Now Playing nothing else is drawn.
+        let hidden = now >= 1.0 && !s.sky[4].is_none()
+        let p = sky_pieces(s)
+        v.col("sky", ui.Box { w: pt(s.w), h: pt(s.h) }) { v =>
+            v.row("top", ui.Box { w: pt(s.w), h: pt(p[0].3) }) { v => if !hidden { for i in [1u64, 0, 2] { if p[i].2 >= 1.0 { v.image("p$i", ui.Size { w: p[i].2, h: p[i].3 }, s.sky[i]) } } } }
+            v.image("bar", ui.Size { w: s.w, h: BAR_H }, s.sky[3])
+        }
+        keys(mut v, s)
+        v.col("app", ui.Box { w: pt(s.w), h: pt(s.h) }) { v =>
+            v.row("body", ui.Box { w: pt(s.w), h: pt(s.h - BAR_H) }) { v =>
+                if hidden { v.spacer("under", pt(1.0), pt(s.h - BAR_H)); return }
+                sidebar(mut v, s, p[1].2)
+                let w = p[0].2
+                v.col("main", ui.Box { w: pt(w), h: pt(s.h - BAR_H) }) { v =>
+                    top_bar(mut v, s, w)
+                    page_view(mut v, s, w)
+                }
+                if queue > 0.5 {
+                    let clip = v.style(ui.Style { clip_children: true })
+                    v.stack("queue", ui.Box { w: pt(p[2].2), h: pt(s.h - BAR_H), style: clip }) { v => queue_view(mut v, s, QUEUE_W, s.h - BAR_H) }
+                }
+            }
+            player_bar(mut v, s)
+        }
+        if now > 0.002 { now_playing(mut v, s, now) }
+        if s.drag is .Some(n) { drag_ghost(mut v, s, n) }
+        if s.rail && !s.now && side < SIDE_W - 1.0 { rail_tip(mut v, s) }
+        if s.menu is .Some(m) { menu_view(mut v, s, m) }
+        toast_view(mut v, s)
+    }
+}
+
+priv fn ch(c: u8) -> ui.KeyIn { ui.KeyIn.Char { ch: c.to_u32() } }
+
+/// Every shortcut. A text field being typed in takes its keys first.
+priv fn keys(mut v: ui.View<Msg>, s: State) {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let alt = ui.Mods { opt: true }
+    v.key(.Space, none, .Press { what: "play" })
+    v.key(.Left, none, .SeekBy { by: -5.0 })
+    v.key(.Right, none, .SeekBy { by: 5.0 })
+    v.key(.Right, ctrl, .Next)
+    v.key(.Left, ctrl, .Prev)
+    v.key(.Left, alt, .Back)
+    v.key(.Right, alt, .Forward)
+    v.key(.Up, none, .Press { what: "now" })
+    v.key(.Down, none, .Now { open: false })
+    v.key(.Up, ctrl, .Step { by: -1 })
+    v.key(.Down, ctrl, .Step { by: 1 })
+    v.key(.Tab, ctrl, .Step { by: 1 })
+    v.key(.Tab, ui.Mods { cmd: true, shift: true }, .Step { by: -1 })
+    v.key(ch('q'), none, .Press { what: "queue" })
+    v.key(ch('q'), ctrl, .Quit)
+    v.key(ch('r'), ctrl, .Press { what: "refresh" })
+    v.key(.F { n: 5 }, none, .Press { what: "refresh" })
+    v.key(ch('f'), ctrl, .FocusSearch)
+    v.key(ch('k'), alt, .FocusSearch)
+    v.key(ch('/'), none, .FocusSearch)
+    if s.now { v.key(ch('f'), none, .Press { what: "full" }); v.key(.F { n: 11 }, none, .Press { what: "full" }) }
+    v.key(.Escape, none, .Escape)
+    v.key(ch('g'), alt, .Press { what: "charts" })
+    for m in [none, alt] {
+        v.key(ch('.'), m, .Press { what: "home" })
+        v.key(ch('l'), m, .Press { what: "liked" })
+        v.key(ch('h'), m, .Press { what: "history" })
+        v.key(ch('e'), m, .Press { what: "history" })
+        v.key(ch('c'), m, .Press { what: "charts" })
+    }
+    for n in 0..9 { v.key(ch('1' + n.to_u8()), none, .Dial { n }) }
+}
+
+/// Page, name, icon, the key shown on the open sidebar, and the rail's tooltip after the name.
+const NAV: [(str, str, str, str, str); 6] = [
+    ("home", "Home", I_HOME, ".", " (. / Alt+.)"), ("explore", "Explore", I_COMPASS, "", ""), ("liked", "Liked songs", I_THUMB, "L", " (L / Alt+L)")
+    ("history", "History", I_HISTORY, "H", " (H / Alt+H)"), ("charts", "Charts", I_CHART, "C", " (C / Alt+G)"), ("library:playlists", "Library", I_LIBRARY, "", "")
+]
+const NAV_TOP: f32 = 77.0
+const NAV_ROW: f32 = 48.0
+
+fn nav_of(page: str) -> u64 {
+    if page.starts_with("library") { return 5 }
+    for i in 0..5 { if NAV[i].0 == page { return i } }
+    1
+}
+
+/// Where a row of the sidebar is: Explore's folds away with the labels.
+priv fn nav_y(i: u64, open: f32) -> f32 { if i == 0 { 0.0 } else if i == 1 { NAV_ROW } else { NAV_ROW * ((i - 1).to_f32() + open) } }
+
+priv fn sidebar(mut v: ui.View<Msg>, s: State, w: f32) {
+    let open = between((w - RAIL_W) / (SIDE_W - RAIL_W), 0.0, 1.0)
+    let bg = v.style(ui.Style { clip_children: true })
+    let on = nav_of(s.page)
+    let here = NAV[on].0 == s.page || on == 5
+    let words = v.style(ui.Style { opacity: between(open * 1.5 - 0.5, 0.0, 1.0) })
+    let row_w = w - 28.0
+    v.col("side", ui.Box { w: pt(w), h: pt(s.h - BAR_H), pad: ui.Insets.xy(14.0, 0.0), style: bg }) { v =>
+        v.row("logo", ui.Box { w: pt(SIDE_W), h: pt(NAV_TOP), align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { v =>
+            button(mut v, "menu", I_MENU, 40.0, 20.0, ink(DIM), .Rail)
+            v.row("brand", ui.Box { w: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: words }) { v =>
+                let disc = v.style(ui.Style { bg: .Some(ink(RED)), corners: .Circle })
+                let ring = v.style(ui.Style { corners: .Circle, border_w: 1.6, border: .Some(glass(1.0)) })
+                let name = v.style(ui.Style { font: font(HEAVY, 22.0) })
+                v.stack("disc", ui.Box { w: pt(32.0), h: pt(32.0), style: disc }) { v =>
+                    v.row("r", ui.Box { w: pt(32.0), h: pt(32.0), align: .Center, justify: .Center }) { v => v.rect("o", ui.Box { w: pt(20.0), h: pt(20.0), style: ring }) }
+                    play_mark(mut v, "p", 32.0, 8.0, false, glass(1.0), ui.StyleId.none())
+                }
+                v.text("name", "Music", name)
+            }
+        }
+        let nav_h = nav_y(5, open) + 42.0
+        v.stack("nav", ui.Box { w: pt(row_w), h: pt(nav_h) }) { v =>
+            let mark = v.spring("on", if here { nav_y(on, open) } else { 0.0 }, motion.GLIDE)
+            let lit = v.style(ui.Style { bg: .Some(glass(0.1)), radius: 10.0, opacity: v.spring("lit", if here { 1.0 } else { 0.0 }, motion.SWIFT) })
+            // One highlight that travels to the page chosen.
+            v.col("m", ui.Box { pad: ui.Insets { left: 0.0, top: mark, right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(row_w), h: pt(42.0), style: lit }) }
+            v.col("items", ui.Box { w: pt(row_w) }) { v =>
+                for i in 0..6 {
+                    let (key, name, icon, cap, _) = NAV[i]
+                    let show = if i == 1 { open } else { 1.0 }
+                    if show < 0.01 { continue }
+                    let c = if here && i == on { ink(TEXT) } else { ink(DIM) }
+                    let row = v.style(ui.Style { radius: 10.0, hover_bg: .Some(glass(0.05)), clip_children: true, opacity: show })
+                    let icon_st = v.style(ui.Style { font: font(ICONS, 19.0), color: .Some(c), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+                    let text_st = v.style(ui.Style { font: font(if here && i == on { SEMI } else { REGULAR }, 15.0), color: .Some(c), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+                    let cap_st = v.style(ui.Style { bg: .Some(glass(0.08)), radius: 5.0 })
+                    v.col("at:$key", ui.Box { w: pt(row_w), h: pt(NAV_ROW * show) }) { v =>
+                        v.row("b", ui.Box { w: pt(row_w), h: pt(42.0 * show), align: .Center, style: row }) { v =>
+                            v.row("i", ui.Box { w: pt(48.0), h: pt(40.0), align: .Center, justify: .Center }) { v => v.text("i", icon, icon_st) }
+                            v.row("w", ui.Box { w: pt(SIDE_W - 28.0 - 48.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: words }) { v =>
+                                v.text_box("n", name, pt(120.0), pt(21.0), text_st)
+                                if cap.len() > 0 {
+                                    let k = v.style(ui.Style { font: font(SEMI, 11.5), color: .Some(ink(DIM)) })
+                                    v.row("k", ui.Box { w: pt(20.0), h: pt(20.0), align: .Center, justify: .Center, style: cap_st }) { v => v.text("t", cap, k) }
+                                }
+                            }
+                        }
+                        v.on_click(.Press { what: key.clone() })
+                    }
+                }
+            }
+        }
+        let rule = v.style(ui.Style { bg: .Some(glass(0.08)) })
+        v.spacer("g1", .Fill, pt(17.0))
+        v.rect("rule", ui.Box { w: pt(row_w), h: pt(1.0), style: rule })
+        v.spacer("g2", .Fill, pt(14.0))
+        let room = max0(s.h - BAR_H - NAV_TOP - nav_h - 32.0 - 64.0)
+        v.scroll("lists", ui.Box { w: pt(row_w), h: pt(room) }) { v => if s.pages.get_view("library:playlists") is .Some(p) { side_lists(mut v, s, p, row_w, words) } }
+        let gear = v.style(ui.Style { radius: 10.0, bg: .Some(glass(if s.page == "settings" { 0.1 } else { 0.0 })), hover_bg: .Some(glass(0.05)), clip_children: true })
+        v.row("gear", ui.Box { w: pt(row_w), h: pt(42.0), align: .Center, style: gear }) { v =>
+            glyph(mut v, "i", I_GEAR, 48.0, 19.0, ink(if s.page == "settings" { TEXT } else { DIM }))
+            v.row("w", ui.Box { style: words }) { v => line(mut v, "n", "Settings", REGULAR, 15.0, ink(DIM), 120.0) }
+        }
+        v.on_click(.Go { key: "settings" })
+    }
+}
+
+/// The account's playlists, a cover each: names beside them when the sidebar is open.
+priv fn side_lists(mut v: ui.View<Msg>, s: State, p: Page, row_w: f32, words: ui.StyleId) {
+    if p.shelves.len() == 0 { return }
+    for i in 0..p.shelves[0].cards.len() {
+        let c = p.shelves[0].cards[i]
+        if c.id == "LM" || c.id == "VLLM" || !(c.kind is .Playlist) { continue }
+        let on = s.page == "playlist:${c.id}"
+        let from = s.from == "playlist:${c.id}" && s.queue.len() > 0
+        let row = v.style(ui.Style { radius: 8.0, bg: .Some(glass(if on { 0.08 } else { 0.0 })), hover_bg: .Some(glass(if on { 0.13 } else { 0.05 })), clip_children: true })
+        v.col_at("at", i, ui.Box { w: pt(row_w), h: pt(54.0) }) { v =>
+            v.row("b", ui.Box { w: pt(row_w), h: pt(48.0), align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 10.0, style: row }) { v =>
+                v.stack("a", ui.Box { w: pt(36.0), h: pt(36.0) }) { v => cover(mut v, s, "p", c.thumb, 36.0, 5.0) }
+                v.col("n", ui.Box { w: pt(SIDE_W - 86.0), style: words }) { v =>
+                    line(mut v, "t", c.title, SEMI, 13.5, ink(if from { s.accent } else { TEXT }), SIDE_W - 90.0)
+                    line(mut v, "s", c.subtitle, REGULAR, 12.0, ink(DIM), SIDE_W - 90.0)
+                }
+            }
+            v.on_click(.Go { key: "playlist:${c.id}" })
+        }
+    }
+}
+
+/// On the rail there's no room for words: pointing at an icon names it, and its key.
+priv fn rail_tip(mut v: ui.View<Msg>, s: State) {
+    let over = v.hovered()
+    let items = ui.key("root").child("app").child("body").child("side").child("nav").child("items")
+    for i in 0..6 {
+        let (key, name, _, _, hint) = NAV[i]
+        let show = v.spring("tip$i", if over == items.child("at:$key").child("b") { 1.0 } else { 0.0 }, motion.SWIFT)
+        if show < 0.02 { continue }
+        let y = NAV_TOP + nav_y(i, 0.0) + 5.0
+        let chip = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ink(MENU)), radius: 9.0, border_w: 1.0, border: .Some(glass(0.08)), opacity: show, pad: ui.Insets.xy(12.0, 0.0), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        let a = v.style(ui.Style { overlay: true, font: font(REGULAR, 14.0), color: .Some(ink(TEXT)), opacity: show })
+        v.col("tip$i", ui.Box { w: pt(360.0), h: pt(y + 40.0), pad: ui.Insets { left: RAIL_W - 6.0 + 4.0 * show, top: y, right: 0.0, bottom: 0.0 } }) { v =>
+            v.row("c", ui.Box { w: .Hug, h: pt(32.0), align: .Center, style: chip }) { v => v.text("n", "$name$hint", a) }
+        }
+    }
+}
+
+priv fn top_bar(mut v: ui.View<Msg>, s: State, w: f32) {
+    v.row("top", ui.Box { w: pt(w), h: pt(TOP_H), align: .Center, gap: 4.0, pad: ui.Insets { left: PAD, top: 6.0, right: EDGE, bottom: 0.0 } }) { v =>
+        button(mut v, "back", I_LEFT, 36.0, 20.0, if s.back.len() > 0 { ink(DIM) } else { glass(0.16) }, .Back)
+        button(mut v, "fwd", I_RIGHT, 36.0, 20.0, if s.forward.len() > 0 { ink(DIM) } else { glass(0.16) }, .Forward)
+        button(mut v, "re", I_REFRESH, 36.0, 18.0, ink(DIM), .Refresh)
+        let box = v.style(ui.Style { bg: .Some(glass(0.09)), hover_bg: .Some(glass(0.12)), corners: .Capsule, pad: ui.Insets.xy(14.0, 0.0) })
+        let field = v.style(ui.Style { font: font(face_for(s.query, REGULAR), 15.0), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
+        let fw = between(w - 240.0, 120.0, 560.0)
+        v.row("search", ui.Box { w: pt(fw), h: pt(42.0), align: .Center, gap: 10.0, style: box }) { v =>
+            glyph(mut v, "i", I_SEARCH, 18.0, 18.0, ink(DIM))
+            v.stack("f", ui.Box { w: pt(fw - 86.0), h: pt(24.0) }) { v =>
+                v.field("q", "Search songs, albums, artists", s.query, ui.FieldSpec { w: pt(fw - 86.0), h: pt(24.0), style: field }) { move t => .Query { text: move t } }
+                v.on_key(.Enter, ui.Mods {}, .Search)
+                v.on_key(.Escape, ui.Mods {}, .Escape)
+            }
+            if s.query.len() > 0 { button(mut v, "x", I_X, 30.0, 16.0, ink(DIM), .Query { text: "" }) }
+        }
+        v.space()
+        let face = v.style(ui.Style { corners: .Circle, bg: .Some(glass(0.12)), hover_bg: .Some(glass(0.18)) })
+        v.row("me", ui.Box { w: pt(36.0), h: pt(36.0), style: face }) { v => glyph(mut v, "i", I_USER, 36.0, 18.0, ink(DIM)) }
+        v.on_click(.Go { key: "settings" })
+    }
+}
+
+/// The search field's id, for focusing it.
+fn search_id() -> ui.Id { ui.key("root").child("app").child("body").child("main").child("top").child("search").child("f").child("q") }
+
+/// The seek line across the top of the bar, and its knob.
+priv fn seek_line(mut v: ui.View<Msg>, s: State, w: f32) {
+    let total = s.duration().to_f32()
+    let at = if s.seeking is .Some(x) { x } else if total > 0.0 { between(s.position().to_f32() / total, 0.0, 1.0) } else { 0.0 }
+    // Between ticks the line glides, so it never steps.
+    let x = if s.seeking is .Some(_) { at } else { v.spring("seek", at, motion.SETTLE) }
+    let back = v.style(ui.Style { bg: .Some(glass(0.12)) })
+    let fill = v.style(ui.Style { bg: .Some(ink(s.accent)) })
+    let knob = v.style(ui.Style { bg: .Some(ink(s.accent)), corners: .Circle, opacity: if s.seeking is .Some(_) { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    v.stack("seek", ui.Box { w: pt(w), h: pt(14.0) }) { v =>
+        v.rect("back", ui.Box { w: pt(w), h: pt(3.0), style: back })
+        v.rect("fill", ui.Box { w: pt(w * x), h: pt(3.0), style: fill })
+        v.row("k", ui.Box { w: pt(w), h: pt(14.0), pad: ui.Insets { left: max0(w * x - 6.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("d", ui.Box { w: pt(12.0), h: pt(12.0), style: knob }) }
+    }
+    v.on_drag { e =>
+        match e.kind { .Start => .Some(.SeekDrag { at: e.ratio_x() }), .Move => .Some(.SeekDrag { at: e.ratio_x() }), .End => .Some(.SeekDone { at: e.ratio_x() }), _ => .None }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.SeekBy { by: -5.0 * dy.to_f64() / 24.0 }), _ => .Pass } }
+}
+
+/// One of the bar's buttons: lit, with a dot under it, while what it's for is on.
+priv fn toggle(mut v: ui.View<Msg>, s: State, key: str, icon: str, box: f32, size: f32, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: pt(box), h: pt(46.0) }) { v =>
+        v.col("c", ui.Box { w: pt(box), h: pt(46.0), align: .Center, justify: .Center }) { v => button(mut v, "b", icon, size + 16.0, size, if on { ink(TEXT) } else { ink(DIM) }, move msg) }
+        let dot = v.style(ui.Style { bg: .Some(ink(s.accent)), corners: .Circle, opacity: v.spring("dot", if on { 1.0 } else { 0.0 }, motion.SWIFT) })
+        v.col("d", ui.Box { w: pt(box), h: pt(46.0), align: .Center, justify: .End }) { v => v.rect("r", ui.Box { w: pt(4.0), h: pt(4.0), style: dot }) }
+    }
+}
+
+priv fn player_bar(mut v: ui.View<Msg>, s: State) {
+    let w = s.w
+    let middle: f32 = 286.0
+    let third = max0((w - 32.0 - middle) * 0.5)
+    v.stack("bar", ui.Box { w: pt(w), h: pt(BAR_H) }) { v =>
+        v.row("r", ui.Box { w: pt(w), h: pt(BAR_H), align: .Center, pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 0.0 } }) { v =>
+            v.row("song", ui.Box { w: pt(third), align: .Center }) { v =>
+                if s.song() is .Some(t) {
+                    let tail: f32 = 36.0 * 3.0 + 34.0 + 8.0
+                    let room = max0(third - 74.0 - tail - 8.0)
+                    let by = if t.album.name.len() > 0 { "${t.artist_line()} • ${t.album.name}" } else { t.artist_line() }
+                    let tw = between(max2(v.measure_text(t.title, font(face_for(t.title, SEMI), 15.0)), v.measure_text(by, font(face_for(by, REGULAR), 13.5))) + 6.0, 40.0, room)
+                    let swap = v.style(ui.Style { fade_enter: true })
+                    let veil = v.style(ui.Style { hover_bg: .Some(shade(0.45)), radius: 6.0, inherit_hover: true })
+                    v.row("now", ui.Box { w: .Hug, align: .Center, gap: 14.0 }) { v =>
+                        v.stack("art", ui.Box { w: pt(60.0), h: pt(60.0) }) { v =>
+                            cover(mut v, s, "c:${t.id}", t.thumb, 60.0, 6.0)
+                            v.rect("dim", ui.Box { w: pt(60.0), h: pt(60.0), style: veil })
+                            let show = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+                            v.row("over", ui.Box { w: pt(60.0), h: pt(60.0), style: show }) { v => glyph(mut v, "i", if s.now { I_DOWN } else { I_UP }, 60.0, 22.0, glass(1.0)) }
+                        }
+                        v.col("t:${t.id}", ui.Box { w: pt(tw), gap: 1.0, style: swap }) { v =>
+                            line(mut v, "t", t.title, SEMI, 15.0, ink(TEXT), tw)
+                            line(mut v, "a", by, REGULAR, 13.5, ink(DIM), tw)
+                        }
+                    }
+                    v.on_click(.Now { open: !s.now })
+                    v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: track_menu(t, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(.Volume { to: s.volume - dy * 0.0008 }), _ => .Pass } }
+                    v.spacer("g", pt(8.0), pt(1.0))
+                    heart(mut v, "like", 36.0, 19.0, s.likes(t.id), ink(s.accent), .LikePlaying)
+                    let pinned = s.is_pinned(t.id)
+                    button(mut v, "pin", if pinned { I_UNPIN } else { I_PIN }, 36.0, 17.0, if pinned { ink(TEXT) } else { ink(DIM) }, .PinPlaying)
+                    button(mut v, "nay", I_NAY, 36.0, 19.0, ink(DIM), .Dislike { track: t.clone() })
+                    button(mut v, "more", I_MORE, 30.0, 18.0, ink(DIM), .MenuAt { menu: track_menu(t, 16.0 + 74.0 + tw + 108.0, s.h - BAR_H - 8.0) })
+                }
+            }
+            v.row("move", ui.Box { w: pt(middle), align: .Center, justify: .Center }) { v => transport(mut v, s, 46.0) }
+            v.row("more", ui.Box { w: pt(third), align: .Center, justify: .End }) { v =>
+                let time = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(REGULAR, 13.0) }, color: .Some(ink(DIM)), text_align: .Some(.Right) })
+                let total = s.duration()
+                if total > 0.0 && third > 330.0 { v.text_box("time", "${clock(s.position().to_u64())} / ${clock(total.to_u64())}", pt(110.0), pt(18.0), time); v.spacer("g", pt(8.0), pt(1.0)) }
+                button(mut v, "mute", if s.volume < 0.005 { I_MUTE } else if s.volume < 0.5 { I_QUIET } else { I_LOUD }, 34.0, 18.0, ink(DIM), .Mute)
+                if third > 300.0 { volume(mut v, s); v.spacer("g2", pt(12.0), pt(1.0)) }
+                toggle(mut v, s, "mic", I_MIC, 40.0, 18.0, s.now && s.show_lyrics, .LyricsShow)
+                toggle(mut v, s, "queue", I_QUEUE, 40.0, 18.0, s.queue_open, .QueueOpen)
+                toggle(mut v, s, "up", if s.now { I_DOWN } else { I_UP }, 40.0, 18.0, s.now, .Now { open: !s.now })
+            }
+        }
+        seek_line(mut v, s, w)
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Volume { to: s.volume - dy * 0.0008 }), _ => .Pass } }
+}
+
+priv fn transport(mut v: ui.View<Msg>, s: State, big: f32) {
+    toggle(mut v, s, "mix", I_SHUFFLE, 60.0, 18.0, s.shuffle, .Shuffle)
+    v.row("back", ui.Box { w: pt(60.0), align: .Center, justify: .Center }) { v => button(mut v, "prev", I_BACK, 38.0, 22.0, ink(DIM), .Prev) }
+    let round = v.style(ui.Style { corners: .Circle, bg: .Some(glass(1.0)), hover_bg: .Some(ink(TEXT)) })
+    v.stack("play", ui.Box { w: pt(big), h: pt(big), style: round }) { v => play_mark(mut v, "m", big, big * 0.4, s.playing, ink(BG), ui.StyleId.none()) }
+    v.on_click(.Toggle_play)
+    v.row("fore", ui.Box { w: pt(60.0), align: .Center, justify: .Center }) { v => button(mut v, "next", I_NEXT, 38.0, 22.0, ink(DIM), .Next) }
+    toggle(mut v, s, "again", if s.repeat is .One { I_REPEAT_1 } else { I_REPEAT }, 60.0, 18.0, !(s.repeat is .Off), .Repeat)
+}
+
+priv fn volume(mut v: ui.View<Msg>, s: State) {
+    let w: f32 = 90.0
+    let x = v.spring("vol", s.volume, motion.INSTANT)
+    let back = v.style(ui.Style { bg: .Some(glass(0.16)), radius: 2.0 })
+    let fill = v.style(ui.Style { bg: .Some(ink(DIM)), radius: 2.0, hover_bg: .Some(ink(TEXT)), inherit_hover: true })
+    let knob = v.style(ui.Style { bg: .Some(ink(TEXT)), corners: .Circle })
+    let small = v.style(ui.Style { bg: .Some(ink(TEXT)), corners: .Circle, opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    v.stack("vol", ui.Box { w: pt(w), h: pt(24.0) }) { v =>
+        v.col("a", ui.Box { h: pt(24.0), justify: .Center }) { v => v.rect("b", ui.Box { h: pt(4.0), style: back }) }
+        v.col("c", ui.Box { h: pt(24.0), justify: .Center }) { v => v.rect("f", ui.Box { w: pt(w * x), h: pt(4.0), style: fill }) }
+        v.row("d", ui.Box { h: pt(24.0), align: .Center, pad: ui.Insets { left: w * x - 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("k", ui.Box { w: pt(4.0), h: pt(4.0), style: knob }) }
+        v.row("e", ui.Box { h: pt(24.0), align: .Center, pad: ui.Insets { left: w * x - 6.5, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => v.rect("k", ui.Box { w: pt(13.0), h: pt(13.0), style: small }) }
+    }
+    v.on_drag { e => match e.kind { .Cancel => .None, _ => .Some(.Volume { to: e.ratio_x() }) } }
+}
+
+priv fn queue_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let list_h = max0(h - QUEUE_TOP)
+    let most = max0(s.queue.len().to_f32() * QUEUE_ROW + 16.0 - list_h)
+    let y = round_to(between(s.queue_y - s.queue_glide.left, 0.0, most), s.scale)
+    let first = (max0(y - 60.0) / QUEUE_ROW).to_u64()
+    let end = min_u(((y + list_h + 60.0) / QUEUE_ROW).to_u64() + 1, s.queue.len())
+    v.col("q", ui.Box { w: pt(w), h: pt(h) }) { v =>
+        v.row("t", ui.Box { h: pt(58.0), align: .Center, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 0.0 } }) { v =>
+            line(mut v, "t", "Up next", HEAVY, 20.0, ink(TEXT), 200.0)
+            v.space()
+            if s.queue.len() > 1 { button(mut v, "clear", I_TRASH, 34.0, 15.0, ink(DIM), .QueueClear); v.spacer("g", pt(5.0), pt(1.0)) }
+            button(mut v, "close", I_X, 32.0, 16.0, ink(DIM), .QueueOpen)
+        }
+        v.row("auto", ui.Box { h: pt(QUEUE_TOP - 58.0), pad: ui.Insets { left: 14.0, top: 5.0, right: 0.0, bottom: 0.0 } }) { v =>
+            if s.queue.len() == 0 { line(mut v, "t", "Nothing queued yet", REGULAR, 14.5, ink(DIM), w - 40.0) }
+            else {
+                v.row("b", ui.Box { h: pt(22.0), align: .Center, gap: 10.0 }) { v =>
+                    check(mut v, s, s.autoplay)
+                    line(mut v, "t", "Autoplay similar songs", REGULAR, 14.5, ink(DIM), 200.0)
+                }
+                v.on_click(.Set { what: "autoplay" })
+            }
+        }
+        v.stack("l", ui.Box { w: pt(w), h: pt(list_h) }) { v =>
+            v.list("rows", ui.Box { w: pt(w), h: pt(list_h) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * QUEUE_ROW - y, sticky: .None, count: s.queue.len() }) { v =>
+                for i in first..end {
+                    v.row_ix(i, ui.Box { w: pt(w), h: pt(QUEUE_ROW), pad: ui.Insets.xy(14.0, 0.0) }) { v => track_row(mut v, s, "r", s.queue[i], w - 28.0, .QueueJump { ix: i }, RowAs { queued: true, ix: i }) }
+                }
+            }
+        }
+        v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.QueueScroll { dy, t: e.time_ns }), _ => .Pass } }
+    }
+}
+
+/// A round tick, filled when on.
+fn check(mut v: ui.View<Msg>, s: State, on: bool) {
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(if on { ink(s.accent) } else { ui.Color.clear() }), border_w: 1.5, border: .Some(if on { ink(s.accent) } else { ink(DIM) }) })
+    v.row("c", ui.Box { w: pt(20.0), h: pt(20.0), align: .Center, justify: .Center, style: st }) { v => if on { glyph(mut v, "i", I_CHECK, 16.0, 13.0, glass(1.0)) } }
+}
+
+fn min_u(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// The big cover and the lyrics, rising from the player bar, which stays.
+priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
+    let h = s.h - BAR_H
+    let clip = v.style(ui.Style { clip_children: true })
+    let bg = if s.sky[4].is_none() { v.style(ui.Style { bg: .Some(ink(BG)) }) } else { ui.StyleId.none() }
+    let y = round_to((1.0 - open) * h, s.scale)
+    let words = s.show_lyrics && s.w > 820.0
+    let side = between(if words { s.w * 0.36 } else { h - 260.0 }, 160.0, max2(h - 220.0, 160.0))
+    let left = if words { s.w * 0.5 } else { s.w }
+    v.stack("np", ui.Box { w: pt(s.w), h: pt(h), style: clip }) { v =>
+        v.col("move", ui.Box { w: pt(s.w), h: pt(h), pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { v =>
+            v.stack("sheet", ui.Box { w: pt(s.w), h: pt(s.h), style: bg }) { v =>
+                v.image("sky", ui.Size { w: s.w, h: h }, s.sky[4])
+                v.row("in", ui.Box { w: pt(s.w), h: pt(h) }) { v =>
+                    v.col("left", ui.Box { w: pt(left), h: pt(h), align: .Center, justify: .Center, gap: 22.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { v =>
+                        if s.song() is .Some(t) {
+                            // The cover breathes in a little while the song is paused.
+                            let k = v.spring("breath", if s.playing { 1.0 } else { 0.94 }, motion.DRIFT)
+                            let big = v.style(ui.Style { scale: k, radius: 12.0, shadow_blur: 60.0, shadow_dy: 20.0, shadow_alpha: 0.55 })
+                            v.stack("art", ui.Box { w: pt(side), h: pt(side), style: big }) { v => cover(mut v, s, "c:${t.id}", large(t.thumb), side, 12.0) }
+                            v.row("names", ui.Box { w: pt(side), align: .Center }) { v =>
+                                v.col("n", ui.Box { w: pt(side - 44.0), gap: 4.0 }) { v =>
+                                    line(mut v, "t", t.title, HEAVY, 28.0, ink(TEXT), side - 52.0)
+                                    line(mut v, "a", t.artist_line(), REGULAR, 17.0, ink(DIM), side - 52.0)
+                                }
+                                heart(mut v, "like", 44.0, 22.0, s.likes(t.id), ink(s.accent), .LikePlaying)
+                            }
+                        }
+                    }
+                    if words { lyrics_view(mut v, s, s.w - left - 60.0, h) }
+                }
+                v.row("tools", ui.Box { w: pt(s.w), h: pt(72.0), justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { v =>
+                    button(mut v, "down", I_DOWN, 40.0, 22.0, ink(TEXT), .Now { open: false })
+                    if s.song() is .Some(t) { button(mut v, "more", I_MORE, 36.0, 18.0, ink(TEXT), .MenuAt { menu: track_menu(t, s.w - 300.0, 58.0) }) }
+                }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(.LyricsScroll { dy, t: e.time_ns }), _ => .Pass } }
+}
+
+/// The line being sung.
+fn State.sung(s: State) -> u64 {
+    let now = s.position() + 0.15
+    let at: u64 = 0
+    for i in 0..s.lyrics.lines.len() { if s.lyrics.lines[i].time <= now { at = i } }
+    at
+}
+
+const LYRIC_PT: f32 = 27.0
+
+/// Each line's height at a width, wrapped lines taller.
+priv fn lyric_heights(mut v: ui.View<Msg>, s: State, w: f32) -> Vec<f32> {
+    [((v.measure_text(l.text, font(face_for(l.text, SEMI), LYRIC_PT)) * 1.04 / w).to_u64() + 1).to_f32() * LYRIC_PT * 1.3 + 18.0 for l in s.lyrics.lines]
+}
+
+priv fn lyrics_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    if s.lyrics.lines.len() == 0 {
+        v.col("none", ui.Box { w: pt(w), h: pt(h), justify: .Center }) { v => line(mut v, "t", if s.lyrics_state == "loading" { "" } else { "No lyrics for this song." }, MEDIUM, 16.0, ink(DIM), w) }
+        return
+    }
+    let hs = lyric_heights(mut v, s, w)
+    let at = if s.lyrics.synced { s.sung() } else { 0 }
+    let above: f32 = 0.0
+    let whole: f32 = 0.0
+    for i in 0..hs.len() { if i < at { above += hs[i] }; whole += hs[i] }
+    let auto = above + (if s.lyrics.synced { hs[at] * 0.5 - h * 0.42 } else { -80.0 })
+    let y = round_to(between(v.spring("ly:${s.lyrics.id}", auto, motion.DRIFT) + s.lyrics_y - s.lyrics_glide.left, -h * 0.42, whole - h * 0.4) + 10000.0, s.scale) - 10000.0
+    let first: u64 = 0
+    let top = -y
+    while first + 1 < hs.len() && top + hs[first] < -80.0 { top += hs[first]; first += 1 }
+    let end = first
+    let below = top
+    while end < hs.len() && below < h + 80.0 { below += hs[end]; end += 1 }
+    v.list("lyrics:${s.lyrics.id}", ui.Box { w: pt(w), h: pt(h) }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: hs.len() }) { v =>
+        for i in first..end {
+            let lit = v.spring("lit$i", if !s.lyrics.synced { 0.9 } else if i == at { 1.0 } else if i < at { 0.3 } else { 0.42 }, motion.REFLOW)
+            let st = v.style(ui.Style { font: font(face_for(s.lyrics.lines[i].text, SEMI), LYRIC_PT), color: .Some(glass(lit)), hover_color: .Some(glass(max2(lit, 0.75))) })
+            let l = s.lyrics.lines[i]
+            v.text_box("l$i", if l.text.len() == 0 { "♪" } else { l.text }, pt(w), pt(hs[i]), st)
+            if s.lyrics.synced { v.on_click(.SeekTo { to: l.time }) }
+        }
+    }
+}
+
+/// A right-click menu's rows; an empty name is a rule between groups.
+priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
+    let items: Vec<(str, str, Msg)> = []
+    let t = m.track
+    if m.lists {
+        if s.pages.get_view("library:playlists") is .Some(p) {
+            if p.shelves.len() > 0 { for c in p.shelves[0].cards { if c.id.starts_with("PL") && items.len() < 14 { items.push((I_QUEUE, c.title.clone(), .Put { list: c.id.clone(), name: c.title.clone(), track: t.clone() })) } } }
+        }
+        return items
+    }
+    let pin = s.is_pinned(m.card.id)
+    if m.song {
+        items.push((I_HEART, if s.likes(t.id) { "Unlike" } else { "Like song" }, .Like { track: t.clone() }))
+        items.push((I_NAY, "Dislike song", .Dislike { track: t.clone() }))
+        items.push((I_ADD, "Add to playlist", .Lists))
+    }
+    if m.dial { items.push((if pin { I_UNPIN } else { I_PIN }, if pin { "Unpin from Speed dial" } else { "Pin to Speed dial" }, .Pin { song: m.song, id: m.card.id.clone(), on: !pin })) }
+    if m.song {
+        items.push((I_COPY, "Copy link", .Copy { text: "https://music.youtube.com/watch?v=${t.id}" }))
+        items.push(("", "", .Nothing))
+        items.push((I_NEXT, "Play next", .PlayNext { track: t.clone() }))
+        items.push((I_QUEUE, "Add to queue", .AddQueue { track: t.clone() }))
+        items.push((I_RADIO, "Start radio", .Radio { track: t.clone() }))
+        let artist = t.artists.len() > 0 && t.artists[0].id.len() > 0
+        if artist || t.album.id.len() > 0 { items.push(("", "", .Nothing)) }
+        if t.album.id.len() > 0 { items.push((I_DISC, "Go to album", .Go { key: "album:${t.album.id}" })) }
+        if artist { items.push((I_USER, "Go to artist", .Go { key: "artist:${t.artists[0].id}" })) }
+    } else if m.card.kind is .Playlist { items.push((I_COPY, "Copy link", .Copy { text: "https://music.youtube.com/playlist?list=${m.card.id}" })) }
+    items
+}
+
+priv fn menu_view(mut v: ui.View<Msg>, s: State, m: Menu) {
+    let items = menu_items(s, m)
+    if items.len() == 0 { return }
+    let w: f32 = 260.0
+    let h: f32 = 12.0
+    for (_, name, _) in items { h += if name.len() == 0 { 13.0 } else { 36.0 } }
+    let x = between(m.x, 8.0, max2(s.w - w - 8.0, 8.0))
+    // Beside the pointer, going up when there's no room below.
+    let y = between(if m.y + h > s.h - 8.0 && m.y > h { m.y - h } else { m.y }, 8.0, max2(s.h - h - 8.0, 8.0))
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    let card = v.style(ui.Style { overlay: true, bg: .Some(ink(MENU)), radius: 12.0, border_w: 1.0, border: .Some(glass(0.08)), pad: ui.Insets.all(6.0), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.5, fade_enter: true, enter_dy: -6.0 })
+    let item = v.style(ui.Style { overlay: true, radius: 8.0, hover_bg: .Some(glass(0.12)) })
+    let rule = v.style(ui.Style { overlay: true, bg: .Some(glass(0.08)) })
+    v.stack("menu", ui.Box { w: pt(s.w), h: pt(s.h), style: over }) { v =>
+        v.rect("out", ui.Box { w: pt(s.w), h: pt(s.h), style: over })
+        v.on_click(.MenuClose)
+        v.col("at", ui.Box { w: pt(s.w), h: pt(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { v =>
+            v.col(if m.lists { "lists" } else { "card" }, ui.Box { w: pt(w), h: pt(h), style: card }) { v =>
+                for i in 0..items.len() {
+                    let (icon, label, msg) = items[i].clone()
+                    if label.len() == 0 {
+                        v.col_at("rule", i, ui.Box { h: pt(13.0), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => v.rect("r", ui.Box { h: pt(1.0), style: rule }) }
+                        continue
+                    }
+                    v.row_ix(i, ui.Box { h: pt(36.0), align: .Center, style: item }) { v =>
+                        glyph(mut v, "i", icon, 36.0, 16.0, ink(DIM))
+                        line(mut v, "t", label, REGULAR, 14.0, ink(TEXT), w - 60.0)
+                    }
+                    v.on_click(move msg)
+                }
+            }
+        }
+    }
+}
+
+priv fn drag_ghost(mut v: ui.View<Msg>, s: State, n: u64) {
+    let all = s.dials()
+    if n >= all.len() { return }
+    let side: f32 = 132.0
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, opacity: 0.94, shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.5, radius: 10.0 })
+    v.col("ghost", ui.Box { w: pt(s.w), h: pt(s.h), pad: ui.Insets { left: between(s.drag_x - side * 0.5, 0.0, s.w - side), top: between(s.drag_y - side * 0.5, 0.0, s.h - side), right: 0.0, bottom: 0.0 } }) { v =>
+        v.stack("g", ui.Box { w: pt(side), h: pt(side), style: st }) { v => cover(mut v, s, "p", all[n].thumb, side, 10.0) }
+    }
+}
+
+priv fn toast_view(mut v: ui.View<Msg>, s: State) {
+    let up = v.spring("toast", if s.toast.len() > 0 { 1.0 } else { 0.0 }, motion.SETTLE)
+    if up < 0.01 || s.toast.len() == 0 { return }
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ink(MENU)), radius: 12.0, border_w: 1.0, border: .Some(glass(0.08)), opacity: up, pad: ui.Insets.xy(18.0, 0.0) })
+    let text = v.style(ui.Style { overlay: true, font: font(MEDIUM, 13.5), color: .Some(ink(TEXT)), opacity: up })
+    v.col("toast", ui.Box { w: pt(s.w), h: pt(s.h), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: BAR_H + 8.0 + 12.0 * up } }) { v =>
+        v.row("c", ui.Box { w: .Hug, h: pt(42.0), align: .Center, style: st }) { v => v.text("t", s.toast, text) }
+    }
+}
+
+/// The cover at the size Now Playing wants.
+fn large(url: str) -> str { sized(url, 800) }

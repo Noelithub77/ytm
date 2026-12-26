@@ -1,0 +1,490 @@
+/// Everything slow, off the UI thread: requests, reading YouTube's replies, the disk cache.
+/// The UI sends an `Ask`, and gets `News` back; `Host.wake` tells it to look.
+namespace ytm
+
+pub enum Ask {
+    /// Show a page: from disk at once, then refreshed. `force` skips the freshness check.
+    Open { key: str, force: bool }
+    More { key: str, token: str }
+    /// A song's radio, or a list's own queue.
+    Radio { id: str }
+    Stream { id: str, generation: u64 }
+    Like { id: str, on: bool }
+    Dislike { id: str }
+    Put { list: str, id: str }
+    Dial { song: bool, id: str, pin: bool }
+    Lyrics { track: Track }
+    /// Put the song in the account's history.
+    Played { id: str }
+    Suggest { text: str }
+}
+
+@derive(Eq, std.Json)
+pub struct Line { time: f64 = 0.0, text: str = "" }
+
+@derive(Eq, std.Json)
+pub struct Lyrics { id: str = "", synced: bool = false, source: str = "", lines: Vec<Line> = [] }
+
+pub enum News {
+    Page { key: str, page: Page, live: bool }
+    More { key: str, page: Page }
+    Queue { id: str, tracks: Vec<Track> }
+    Stream { generation: u64, stream: Stream }
+    Lyrics { lyrics: Lyrics }
+    /// The song joined the account's history: the page of it is out of date.
+    Played
+    Failed { key: str, why: str }
+    SignedIn { yes: bool }
+}
+
+/// What a request was for, kept until its reply.
+enum Want {
+    Page { key: str }
+    /// Liked songs and other long lists: the pages so far.
+    Rest { key: str, page: Page }
+    More { key: str }
+    Radio { id: str }
+    Stream { id: str, generation: u64 }
+    Lyrics { track: Track }
+    ChartList { key: str }
+    Chart { key: str, list: str }
+    /// youtube.com's page of the same chart, which has the views YouTube Music leaves out.
+    Views { key: str, page: Page }
+    Tracking
+    Rotate
+    Site
+    Done { what: str }
+}
+
+struct Sent { want: Want, url: str, body: str, signed: bool, tries: u32 }
+
+struct Worker {
+    session: Session
+    next: u64 = 1
+    sent: Map<u64, Sent>
+    version: str = "1.20261006.10.00"
+    visitor: str = ""
+    sts: u64 = 0
+    hl: str = "en"
+    gl: str = "US"
+    zone: str = "UTC"
+    offset: i32 = 0
+    rotated_at: u64 = 0
+    site_at: u64 = 0
+    /// Test runs never write to the account.
+    read_only: bool = false
+}
+
+priv const MUSIC: str = "https://music.youtube.com"
+priv const TUBE_VERSION: str = "2.20251120.01.00"
+priv const TUBE: str = "https://www.youtube.com"
+priv const CHROME: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+priv const SAFARI: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+/// Google swaps a session's cookies about this often, and takes a copy that doesn't for stolen.
+priv const ROTATE_S: u64 = 600
+/// Pages younger than this are shown without asking again.
+priv const FRESH_S: i64 = 45
+
+fn now_s() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+fn q(s: str) -> str { std.json.encode(s) }
+
+fn Worker.open(read_only: bool) -> Worker needs { Host } {
+    let b = Vec.filled<u8>(64, 0)
+    let n = Host.timezone(mut b)
+    let w = Worker { session: Session.load(), sent: Map.new<u64, Sent>(), zone: text_of(b, n), offset: Host.utc_offset_minutes(), read_only }
+    let site = std.json.Value.parse(stored("site")) ?? .Null
+    if str_at(site, "version").len() > 0 { w.version = str_at(site, "version"); w.visitor = str_at(site, "visitor") }
+    if at(site, "sts") is .Some(x) { w.sts = x.as_u64() ?? 0 }
+    let place = stored("place")
+    if place.len() == 5 { w.hl = place[0..2].clone(); w.gl = place[3..5].clone() }
+    w
+}
+
+priv fn Worker.context(w: Worker, signed: bool) -> str {
+    let visitor = w.visitor.clone()
+    if signed { if w.session.visitor_data is .Some(v) { visitor = v.clone() } }
+    "\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":${q(w.version)},\"platform\":\"DESKTOP\",\"originalUrl\":\"$MUSIC\",\"visitorData\":${q(visitor)},\"hl\":${q(w.hl)},\"gl\":${q(w.gl)},\"timeZone\":${q(w.zone)},\"utcOffsetMinutes\":${w.offset}},\"request\":{\"useSsl\":true},\"user\":{\"lockedSafetyMode\":false}}"
+}
+
+priv fn Worker.send(mut w: Worker, move s: Sent) needs { Host, std.sys.Clock } {
+    let head: str = "User-Agent: $CHROME\nOrigin: $MUSIC\nX-Origin: $MUSIC\nReferer: $MUSIC\nX-YouTube-Client-Name: 67\nX-YouTube-Client-Version: ${w.version}\n"
+    if s.body.len() > 0 { head.push("Content-Type: application/json\n") }
+    if s.want is .Stream { .. } {
+        head = "User-Agent: $SAFARI\nX-YouTube-Client-Name: 101\nX-YouTube-Client-Version: 1.02\nX-Goog-Visitor-Id: ${w.visitor}\nOrigin: $TUBE\nContent-Type: application/json\n"
+    } else if s.want is .Lyrics { .. } {
+        head = "User-Agent: ytm-rs\n"
+    } else if s.want is .Views { .. } {
+        head = "User-Agent: $CHROME\nOrigin: $TUBE\nX-YouTube-Client-Name: 1\nX-YouTube-Client-Version: $TUBE_VERSION\nCookie: SOCS=CAISAiAD\nContent-Type: application/json\n"
+    } else if s.want is .Rotate {
+        head = "User-Agent: $CHROME\nOrigin: https://accounts.youtube.com\nContent-Type: application/json\nCookie: ${w.session.cookie}\n"
+    } else if s.signed {
+        w.session.sign(MUSIC, now_s(), mut head)
+        if w.session.visitor_data is .Some(v) { head.push("X-Goog-Visitor-Id: $v\n") }
+    } else {
+        head.push("Cookie: SOCS=CAISAiAD\n")
+        if w.visitor.len() > 0 { head.push("X-Goog-Visitor-Id: ${w.visitor}\n") }
+    }
+    let id = w.next
+    w.next += 1
+    Host.request(id, s.url, head, s.body, 15000)
+    w.sent.insert(id, move s)
+}
+
+/// A YouTube Music request; `rest` is the body's own fields, each ending the context.
+priv fn Worker.call(mut w: Worker, endpoint: str, rest: str, auth: bool, move want: Want) needs { Host, std.sys.Clock } {
+    let signed = auth && w.session.signed_in()
+    let body = "{${w.context(signed)},$rest}"
+    w.send(Sent { want: move want, url: "$MUSIC/youtubei/v1/$endpoint?prettyPrint=false", body, signed, tries: 0 })
+}
+
+/// The part of a key after "kind:".
+fn key_id(key: str) -> str {
+    let i = key.find(":") ?? key.len()
+    if i == key.len() { "" } else { key[i + 1..key.len()].clone() }
+}
+fn key_kind(key: str) -> str {
+    let i = key.find(":") ?? key.len()
+    key[0..i].clone()
+}
+
+priv fn Worker.fetch(mut w: Worker, key: str) needs { Host, std.sys.Clock } {
+    let id = key_id(key)
+    let want = Want.Page { key: key.clone() }
+    match key_kind(key) {
+        "home" => w.call("browse", "\"browseId\":\"FEmusic_home\"", true, move want)
+        "history" => w.call("browse", "\"browseId\":\"FEmusic_history\",\"params\":\"oggECgIIAQ%3D%3D\"", true, move want)
+        "charts" => w.call("browse", "\"browseId\":\"FEmusic_charts\",\"params\":\"sgYPRkVtdXNpY19leHBsb3Jl\",\"formData\":{\"selectedValues\":[${q(id)}]}", false, .ChartList { key: key.clone() })
+        "library" => match id {
+            "albums" => w.call("browse", "\"continuation\":\"4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D\"", true, move want)
+            "artists" => w.call("browse", "\"browseId\":\"FEmusic_library_corpus_artists\"", true, move want)
+            _ => w.call("browse", "\"continuation\":\"4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D\"", true, move want)
+        }
+        "liked" => w.call("browse", "\"browseId\":\"VLLM\"", true, move want)
+        "playlist" => w.call("browse", "\"browseId\":${q("VL$id")}", true, move want)
+        "album" => w.call("browse", "\"browseId\":${q(id)}", true, move want)
+        "artist" => w.call("browse", "\"browseId\":${q(id)}", true, move want)
+        "explore" => w.call("browse", "\"browseId\":\"FEmusic_new_releases_albums\"", true, move want)
+        "search" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
+        "search-albums" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
+        "search-artists" => w.call("search", "\"query\":${q(id)},\"params\":\"EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"", true, move want)
+        "search-playlists" => w.call("search", "\"query\":${q(id)},\"params\":\"EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D\"", true, move want)
+        _ => {}
+    }
+}
+
+fn parse_page(key: str, v: std.json.Value) -> Page {
+    match key_kind(key) {
+        "home" => parse_home(v)
+        "album" => parse_list(v, true, key_id(key))
+        "liked" => parse_list(v, false, "LM")
+        "playlist" => parse_list(v, false, key_id(key))
+        "charts" => parse_list(v, false, "")
+        "artist" => parse_artist(v)
+        _ => parse_sections(v)
+    }
+}
+
+/// A page from disk, or none. The UI calls it too, for the first frame.
+fn kept(key: str) -> Option<Page> needs { Host } {
+    let s = stored(key)
+    if s.len() == 0 { return .None }
+    let p: Page = std.json.decode<Page>(s) catch { _ => return .None }
+    .Some(p)
+}
+
+fn keep(key: str, p: Page) needs { Host } { let _ = Host.store_put(key, std.json.encode(p)) }
+
+/// One entry per song, in order: history lists a song each time it was played.
+priv fn once_each(mut p: Page) {
+    let seen = Set.new<str>()
+    let out: Vec<Track> = []
+    for t in p.tracks { if seen.insert(t.id.clone()) { out.push(t.clone()) } }
+    p.tracks = out
+}
+
+fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    match move a {
+        .Open { key, force } => {
+            let age = Host.store_age(key)
+            if age >= 0 {
+                if kept(key) is .Some(page) { tell(news, .Page { key: key.clone(), page, live: false }) }
+            }
+            if force || age < 0 || age > FRESH_S { w.fetch(key) }
+        }
+        .More { key, token } => {
+            let search = key.starts_with("search")
+            w.call(if search { "search" } else { "browse" }, "\"continuation\":${q(token)}", true, .More { key })
+        }
+        .Radio { id } => {
+            let list = if id.len() == 11 { "RDAMVM$id" } else { id.clone() }
+            w.call("next", "\"playlistId\":${q(list)},\"params\":\"wAEB8gECeAE%3D\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"", true, .Radio { id })
+        }
+        .Stream { id, generation } => w.stream(id, generation)
+        .Like { id, on } => {
+            if w.read_only { return }
+            w.call(if on { "like/like" } else { "like/removelike" }, "\"target\":{\"videoId\":${q(id)}}", true, .Done { what: "like" })
+        }
+        .Dislike { id } => {
+            if w.read_only { return }
+            w.call("like/dislike", "\"target\":{\"videoId\":${q(id)}}", true, .Done { what: "dislike" })
+        }
+        .Put { list, id } => {
+            if w.read_only { return }
+            w.call("browse/edit_playlist", "\"playlistId\":${q(list)},\"actions\":[{\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\":${q(id)}}]", true, .Done { what: "adding to the playlist" })
+        }
+        .Dial { song, id, pin } => {
+            if w.read_only { return }
+            w.call("feedback", "\"feedbackTokens\":[${q(dial_token(song, id, pin))}]", true, .Done { what: "Speed dial" })
+        }
+        .Lyrics { track } => {
+            let saved = stored("lyrics:${track.id}")
+            if saved.len() > 0 {
+                tell(news, .Lyrics { lyrics: std.json.decode<Lyrics>(saved) ?? Lyrics { id: track.id.clone() } })
+                return
+            }
+            let title = url_part(track.title)
+            let artist = if track.artists.len() > 0 { url_part(track.artists[0].name) } else { "" }
+            w.send(Sent { want: .Lyrics { track }, url: "https://lrclib.net/api/search?track_name=$title&artist_name=$artist", body: "", signed: false, tries: 0 })
+        }
+        .Played { id } => {
+            if w.read_only || !w.session.signed_in() || w.sts == 0 { return }
+            w.call("player", "\"videoId\":${q(id)},\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":${w.sts}}}", true, .Tracking)
+        }
+        .Suggest { .. } => {}
+    }
+}
+
+priv fn Worker.stream(mut w: Worker, id: str, generation: u64) needs { Host, std.sys.Clock } {
+    let body = "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":${q(SAFARI)},\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"gl\":\"US\",\"visitorData\":${q(w.visitor)}}},\"videoId\":${q(id)},\"contentCheckOk\":true,\"racyCheckOk\":true}"
+    w.send(Sent { want: .Stream { id: id.clone(), generation }, url: "$TUBE/youtubei/v1/player?prettyPrint=false", body, signed: false, tries: 0 })
+}
+
+/// `s` for a query string.
+fn url_part(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let hex: str = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' { out.push_byte(c) }
+        else { out.push_byte('%'); out.push_byte(hex.byte((c / 16).to_u64())); out.push_byte(hex.byte((c % 16).to_u64())) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn tell(news: std.sync.Channel<News>, move n: News) needs { Host } {
+    let _ = news.send(move n)
+    Host.wake()
+}
+
+/// "[01:02.34] words" lines.
+fn parse_lrc(s: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for raw in s.split("\n") {
+        let line = raw.trim()
+        if !line.starts_with("[") { continue }
+        let end = line.find("]") ?? 0
+        let colon = line.find(":") ?? 0
+        if end < 5 || colon == 0 || colon > end { continue }
+        let m = std.num.parse_u64(line[1..colon]) catch { _ => continue }
+        let sec = std.num.parse_f64(line[colon + 1..end]) catch { _ => continue }
+        out.push(Line { time: m.to_f64() * 60.0 + sec, text: line[end + 1..line.len()].trim().clone() })
+    }
+    out
+}
+
+/// The result whose length fits the song best, timed before plain.
+fn parse_lyrics(v: std.json.Value, t: Track) -> Lyrics {
+    let out = Lyrics { id: t.id.clone() }
+    let best: f64 = 1000.0
+    if !v.is_array() { return out }
+    for i in 0..v.len() {
+        let .Some(r) = v.at_view(i) else { continue }
+        let d = if at(r, "duration") is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }
+        let off = std.f64.abs(d - t.secs.to_f64())
+        if t.secs > 0 && off > 6.0 { continue }
+        let synced = str_at(r, "syncedLyrics")
+        let score = off + (if synced.len() > 0 { 0.0 } else { 100.0 })
+        if score >= best { continue }
+        if synced.len() > 0 {
+            best = score
+            out.synced = true
+            out.lines = parse_lrc(synced)
+        } else {
+            let plain = str_at(r, "plainLyrics")
+            if plain.len() == 0 { continue }
+            best = score
+            out.synced = false
+            out.lines = [Line { time: -1.0, text: l.clone() } for l in plain.split("\n")]
+        }
+        out.source = if out.synced { "lrclib-synced" } else { "lrclib-plain" }
+    }
+    out
+}
+
+/// Keeps cookies Google replaced. The entry is read again first: the Rust app may have
+/// changed it since.
+priv fn Worker.keep_cookies(mut w: Worker, lines: str) needs { Host, std.sys.Clock } {
+    let year = 1970 + now_s() / 31_556_952
+    if !w.session.take(lines, year) { return }
+    let latest = Session.load()
+    if !latest.signed_in() { return }
+    if latest.cache_id != w.session.cache_id { w.session = latest; return }
+    let _ = latest.take(lines, year)
+    w.session = latest
+    if !w.read_only || lines.contains("PSIDTS") { let _ = Host.secret_save(std.json.encode(w.session)) }
+}
+
+priv fn cut_out(s: str, a: str, b: str) -> str {
+    let i = s.find(a) ?? s.len()
+    if i == s.len() { return "" }
+    let from = i + a.len()
+    let to = s.find_from(b, from) ?? from
+    s[from..to].clone()
+}
+
+/// Now and then: fresh cookies, and the site's own version and visitor id once a day.
+fn Worker.upkeep(mut w: Worker) needs { Host, std.sys.Clock } {
+    let now = now_s()
+    if w.session.signed_in() && now - w.rotated_at > ROTATE_S {
+        w.rotated_at = now
+        w.session = Session.load()
+        w.send(Sent { want: .Rotate, url: "https://accounts.youtube.com/RotateCookies", body: "[000,\"-0000000000000000000\"]", signed: false, tries: 0 })
+    }
+    let age = Host.store_age("site")
+    // Paced: offline, the reply is an instant failure and leads straight back here.
+    if (age < 0 || age > 86400) && now - w.site_at > 60 { w.site_at = now; w.send(Sent { want: .Site, url: MUSIC, body: "", signed: false, tries: 3 }) }
+}
+
+fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let .Some(s) = w.sent.remove(ev.id) else { return }
+    if (s.signed || s.want is .Rotate) && cookies.len() > 0 { w.keep_cookies(cookies) }
+    let retry = ev.status == 0 || ev.status == 403 || ev.status >= 500
+    if retry && s.tries < 2 && !(s.want is .Rotate) && !(s.want is .Done { .. }) {
+        w.send(Sent { tries: s.tries + 1, ..s })
+        return
+    }
+    let ok = ev.status >= 200 && ev.status < 300
+    if s.want is .Site {
+        let version = cut_out(body, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"")
+        if ok && version.len() > 0 {
+            w.version = version
+            w.visitor = cut_out(body, "\"VISITOR_DATA\":\"", "\"").replace("\\u003d", "=")
+            w.sts = std.num.parse_u64(cut_out(body, "\"STS\":", ",")) ?? 0
+            let _ = Host.store_put("site", "{\"version\":${q(w.version)},\"visitor\":${q(w.visitor)},\"sts\":${w.sts}}")
+        }
+        return
+    }
+    let v: std.json.Value = if body.len() > 0 { std.json.Value.parse(body) ?? .Null } else { .Null }
+    match move s.want {
+        .Page { key } => {
+            if !ok { tell(news, .Failed { key, why: failure(ev.status) }); return }
+            if s.signed && logged_out(v) { tell(news, .SignedIn { yes: false }) }
+            let page = parse_page(key, v)
+            if key == "history" { once_each(mut page) }
+            w.arrived(key, move page, news)
+        }
+        .Rest { key, page } => {
+            let more = parse_sections(v)
+            for t in more.tracks { page.tracks.push(t.clone()) }
+            for sh in more.shelves { if page.shelves.len() > 0 { for c in sh.cards { page.shelves[0].cards.push(c.clone()) } } }
+            page.more = more.more.clone()
+            w.arrived(key, move page, news)
+        }
+        .More { key } => {
+            if ok { tell(news, .More { key: key.clone(), page: if key == "home" { parse_home(v) } else { parse_sections(v) } }) }
+            else { tell(news, .Failed { key, why: failure(ev.status) }) }
+        }
+        .ChartList { key } => {
+            let id: str = ""
+            let p = parse_home(v)
+            for sh in p.shelves { for c in sh.cards { if id.len() == 0 && c.kind is .Playlist && c.title.starts_with("Top 100 Music Videos") { id = c.id.clone() } } }
+            if id.len() == 0 { tell(news, .Failed { key, why: "There's no chart for this country." }); return }
+            w.call("browse", "\"browseId\":${q("VL$id")}", false, .Chart { key, list: id })
+        }
+        .Chart { key, list } => {
+            if !ok { tell(news, .Failed { key, why: failure(ev.status) }); return }
+            let page = parse_page(key, v)
+            // The views shown so far stay until the new ones are in.
+            let old = kept(key) ?? Page {}
+            let had = Map.new<str, str>()
+            for t in old.tracks { if t.plays.len() > 0 { had.insert(t.id.clone(), t.plays.clone()) } }
+            for i in 0..page.tracks.len() { if had.lookup(page.tracks[i].id) is .Some(n) { page.tracks[i].plays = n } }
+            tell(news, .Page { key: key.clone(), page: page.clone(), live: true })
+            let body = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"$TUBE_VERSION\",\"hl\":\"en\",\"gl\":${q(w.gl)}}},\"browseId\":${q("VL$list")}}"
+            w.send(Sent { want: .Views { key, page: move page }, url: "$TUBE/youtubei/v1/browse?prettyPrint=false", body, signed: false, tries: 0 })
+        }
+        .Views { key, page } => {
+            let views = Map.new<str, str>()
+            if ok { video_views(v, mut views) }
+            for i in 0..page.tracks.len() { if views.lookup(page.tracks[i].id) is .Some(n) { page.tracks[i].plays = n } }
+            w.arrived(key, move page, news)
+        }
+        .Radio { id } => tell(news, .Queue { id, tracks: parse_queue(v).tracks })
+        .Stream { id: _, generation } => {
+            let stream = if ok { parse_player(v) } else { Stream { refused: failure(ev.status) } }
+            tell(news, .Stream { generation, stream })
+        }
+        .Lyrics { track } => {
+            let l = parse_lyrics(v, track)
+            if ok { let _ = Host.store_put("lyrics:${track.id}", std.json.encode(l)) }
+            tell(news, .Lyrics { lyrics: l })
+        }
+        .Tracking => {
+            let url = str_at(v, "playbackTracking/videostatsPlaybackUrl/baseUrl")
+            if url.len() == 0 { return }
+            let cpn = "${now_s()}ABCDEFGH"
+            w.send(Sent { want: .Done { what: "played" }, url: "$url&ver=2&c=WEB_REMIX&cpn=${cpn[0..16]}", body: "", signed: true, tries: 0 })
+        }
+        .Done { what } => {
+            if what == "played" { if ok { tell(news, .Played) } }
+            else if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the $what. ${failure(ev.status)}" }) }
+        }
+        _ => {}
+    }
+}
+
+/// A live page: shown, and kept once it's whole. Long lists carry on in the background.
+priv fn Worker.arrived(mut w: Worker, key: str, move page: Page, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let kind = key_kind(key)
+    let whole = kind == "liked" || kind == "playlist" || kind == "library"
+    if whole && page.more.len() > 0 && page.tracks.len() < 5000 {
+        let token = page.more.clone()
+        // The first part is worth showing only when there's nothing on screen from disk.
+        if Host.store_age(key) < 0 { tell(news, .Page { key: key.clone(), page: page.clone(), live: true }) }
+        w.call("browse", "\"continuation\":${q(token)}", true, .Rest { key: key.clone(), page: move page })
+        return
+    }
+    keep(key, page)
+    tell(news, .Page { key: key.clone(), page: move page, live: true })
+}
+
+priv fn failure(status: u32) -> str {
+    if status == 0 { "There's no connection to YouTube Music." } else if status == 401 { "Your YouTube sign-in has expired." } else { "YouTube Music answered with an error ($status)." }
+}
+
+priv fn logged_out(v: std.json.Value) -> bool {
+    let out = false
+    each(v, "responseContext/serviceTrackingParams") { p =>
+        each(p, "params") { kv => if str_at(kv, "key") == "logged_in" && str_at(kv, "value") == "0" { out = true } }
+    }
+    out
+}
+
+/// The worker's whole life: ends when the host stops.
+fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, read_only: bool) needs { Host, std.sys.Clock } {
+    let w = Worker.open(read_only)
+    tell(news, .SignedIn { yes: w.session.signed_in() })
+    w.upkeep()
+    let ev = HostEvent {}
+    while Host.reply_wait(mut ev) != 0 {
+        if ev.kind == 1 {
+            let b = Vec.filled<u8>(ev.len + ev.extra_len.to_u64(), 0)
+            let _ = Host.reply_take(mut b)
+            let body = std.text.from_utf8_slice(b[0..ev.len]) ?? ""
+            let cookies = std.text.from_utf8_slice(b[ev.len..b.len()]) ?? ""
+            w.reply(ev, body, cookies, news)
+        }
+        loop { if move asks.try_recv() is .Ok(a) { w.ask(move a, news) } else { break } }
+        w.upkeep()
+    }
+}

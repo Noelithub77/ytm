@@ -1,0 +1,496 @@
+/// The app's loop: one turn draws and waits, then hands work to the worker and the C side.
+namespace ytm
+
+@derive(Copy, Eq, Show)
+enum Win { Main }
+
+priv const TITLE: str = "YTM Blood"
+
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
+    sh.window_with(.Main, TITLE, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(s.w, s.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        capacity: 2048
+    })
+    sh.on_change { w => .Window { w: w.w, h: w.h, scale: w.scale } }
+    sh.fd(fd, .Wake)
+    if s.playing || s.fading > 0 { sh.every("tick", std.time.millis(33), .Tick) }
+}
+
+/// What the loop keeps to itself: pictures on their way, and what was last sent out.
+struct Loop {
+    names: Map<u64, str>
+    next_image: u64 = 1
+    said: str = ""
+    media: str = ""
+    saved: u64 = 0
+    ticks: u64 = 0
+    second: u64 = 0
+    beat: f32 = -1.0
+    /// When the last frame of a scroll was, how long frames take, and the time not yet shown.
+    at: u64 = 0
+    pace: f32 = 0.006
+    owed: f32 = 0.0
+    glided: u64 = 0
+    /// The sidebar, the queue and Now Playing on their way, and the widths the background last had.
+    tracks: Vec<ui.motion.Track> = []
+    drawn: f32 = -1.0
+    /// The cover the background was last made from.
+    sky: str = ""
+}
+
+priv fn px(s: State, side: f32) -> u32 { (side * s.scale + 0.5).to_u32() }
+
+/// The pictures now on screen or about to be, with their sizes in pixels.
+fn wanted(s: State) -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = []
+    let small = px(s, 40.0)
+    if s.song() is .Some(t) {
+        out.push((t.thumb.clone(), px(s, 60.0)))
+        if s.now { out.push((large(t.thumb), 800)) }
+    }
+    if s.at + 1 < s.queue.len() { out.push((large(s.queue[s.at + 1].thumb), 800)) }
+    if s.pages.get_view(s.page) is .Some(p) { on_page(s, p, small, mut out) } else { on_page(s, Page {}, small, mut out) }
+    if s.pages.get_view("library:playlists") is .Some(p) { if p.shelves.len() > 0 { for i in 0..min_u(p.shelves[0].cards.len(), 14) { out.push((p.shelves[0].cards[i].thumb.clone(), px(s, 36.0))) } } }
+    if s.queue_open {
+        let from = (max0(s.queue_y - s.queue_glide.left) / QUEUE_ROW).to_u64()
+        for i in from.saturating_sub(6)..min_u(from + (s.h / QUEUE_ROW).to_u64() + 8, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
+    }
+    out
+}
+
+priv fn on_page(s: State, page: Page, small: u32, mut out: Vec<(str, u32)>) {
+    let z = sizes(s.room(), s.room())
+    let rows = page_rows(s, z)
+    let h = s.tall()
+    let y = between((s.scroll.get(s.page) ?? 0.0) - s.glide.left, 0.0, max0(total_h(rows) - h))
+    let (first, end) = seen(rows, y - h * 0.5, h * 2.0)
+    let dials = s.dials()
+    let big = px(s, z.card)
+    for i in first..end {
+        match rows[i].kind {
+            .Head => out.push((page.thumb.clone(), px(s, 190.0)))
+            .Dials { row } => for n in row * z.dials..(row + 1) * z.dials { if n < dials.len() { out.push((dials[n].thumb.clone(), px(s, z.dial))) } }
+            .Cards { shelf } => {
+                let from = s.along.get("${s.page}/$shelf") ?? 0
+                for n in from..from + z.cards * 2 { if n < page.shelves[shelf].cards.len() { out.push((page.shelves[shelf].cards[n].thumb.clone(), big)) } }
+            }
+            .Grid { shelf, row } => for n in row * z.cards..(row + 1) * z.cards { if n < page.shelves[shelf].cards.len() { out.push((page.shelves[shelf].cards[n].thumb.clone(), big)) } }
+            .Songs { shelf, row } => {
+                let from = s.along.get("${s.page}/$shelf") ?? 0
+                for c in 0..z.columns { let n = from + c * 4 + row; if n < page.shelves[shelf].tracks.len() { out.push((page.shelves[shelf].tracks[n].thumb.clone(), small)) } }
+            }
+            .Song { ix } => out.push((page.tracks[ix].thumb.clone(), small))
+            .Chart { ix, both, world } => {
+                for k in ["charts:${s.place()}", "charts:ZZ"] {
+                    if !both && (k == "charts:ZZ") != world { continue }
+                    if s.pages.get_view(k) is .Some(p) { if ix < p.tracks.len() { out.push((p.tracks[ix].thumb.clone(), small)) } }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Asks for pictures not there yet, and lets go of the ones longest out of sight.
+priv fn Loop.pictures(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost } {
+    s.turn += 1
+    if s.song() is .Some(t) {
+        if t.thumb.len() > 0 && t.thumb != l.sky {
+            l.sky = t.thumb.clone()
+            l.names.insert(l.next_image, "sky")
+            Host.image(l.next_image, sized(t.thumb, 120), 0)
+            l.next_image += 1
+        }
+    }
+    for (url, px) in wanted(s) {
+        if url.len() == 0 { continue }
+        let p = s.pics.get(url) ?? Pic {}
+        p.used = s.turn
+        // A size a little off is stretched rather than fetched again.
+        if p.asked == 0 || px.to_f32() > p.asked.to_f32() * 1.2 {
+            p.asked = px
+            let id = l.next_image
+            l.next_image += 1
+            l.names.insert(id, url.clone())
+            Host.image(id, sized(url, if px > 400 { 800 } else if px > 130 { 400 } else { 120 }), px)
+        }
+        s.pics.insert(url.clone(), p)
+    }
+}
+
+/// Puts the pictures that have arrived on the GPU.
+priv fn Loop.arrivals(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost } {
+    let ev = HostEvent {}
+    let fresh = false
+    while Host.image_next(mut ev) != 0 {
+        let b = Vec.filled<u8>(ev.len, 0)
+        let _ = Host.image_take(mut b)
+        let name = l.names.remove(ev.id) ?? ""
+        if name == "sky" { if ev.color != 0 { s.accent = ev.color; s.fading = 50; fresh = true }; continue }
+        if s.pics.lookup(name) is .Some(p0) {
+            if ev.w == 0 { continue }
+            let p = p0.clone()
+            r.with_window(.Main) { mut w =>
+                p.image = .Some(if p.image is .Some(old) { w.replace_image(old, b, ev.w.to_u64(), ev.h.to_u64()) } else { w.upload_image(b, ev.w.to_u64(), ev.h.to_u64()) })
+            }
+            p.px = ev.w
+            s.pics.insert(name, p)
+            fresh = true
+        }
+    }
+    while s.pics.len() > 230 {
+        let oldest: str = ""
+        let at = s.turn
+        for k in s.pics.keys() { if s.pics.get_view(k) is .Some(p) { if p.used < at { at = p.used; oldest = k.clone() } } }
+        if oldest.len() == 0 { break }
+        if s.pics.remove(oldest) is .Some(p) { if p.image is .Some(id) { r.with_window(.Main) { mut w => w.release_image(id) } } }
+    }
+    if fresh { r.invalidate(.Main) }
+}
+
+/// Moves what is scrolling on by one frame. Frames start a little early or late but are shown
+/// evenly, so motion follows their average length and makes up the difference slowly.
+priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
+    if !s.glide.moving() && !s.queue_glide.moving() && !s.lyrics_glide.moving() { l.at = 0; return }
+    let now = std.sys.Clock.now()
+    let took = if l.at == 0 { l.pace } else { between((now - l.at).to_f32() / 1000000000.0, 0.001, 0.05) }
+    l.at = now
+    l.pace += (took - l.pace) * 0.1
+    l.owed += took - l.pace
+    let dt = max2(l.pace + l.owed * 0.15, 0.0005)
+    l.owed -= dt - l.pace
+    let to = s.scroll.get(s.page) ?? 0.0
+    let next = s.glide.step(to, 0.0, dt)
+    if next != to { s.scroll.insert(s.page.clone(), next) }
+    s.queue_y = s.queue_glide.step(s.queue_y, 0.0, dt)
+    s.lyrics_y = s.lyrics_glide.step(s.lyrics_y, -20000.0, dt)
+    // The pictures coming into view.
+    l.glided += 1
+    if l.glided % 8 == 0 { s.dirty = true }
+    r.invalidate(.Main)
+}
+
+/// Opens and closes the sidebar, the queue and Now Playing.
+priv fn Loop.slides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
+    let goals = [(if s.rail { RAIL_W } else { SIDE_W }), (if s.queue_open { QUEUE_W } else { 0.0 }), (if s.now { 1.0 } else { 0.0 })]
+    let now = std.sys.Clock.now()
+    let moving = false
+    for i in 0..3 {
+        if s.side_w < 0.0 { l.tracks.push(ui.motion.Track.rest(goals[i])) }
+        let t = l.tracks[i]
+        if t.target() != goals[i] {
+            let k = if i == 2 { motion.REFLOW } else { motion.GLIDE }
+            t.retarget(goals[i], .Spring(if goals[i] > t.target() { k.enter } else { k.exit }), now)
+            l.tracks[i] = t
+            moving = true
+        }
+        if t.is_active(now) { moving = true }
+    }
+    let x = [t.sample(now).x for t in l.tracks]
+    if s.side_w != x[0] || s.queue_w != x[1] || s.now_x != x[2] { moving = true; s.side_w = x[0]; s.queue_w = x[1]; s.now_x = x[2] }
+    if moving { r.invalidate(.Main) }
+}
+
+/// The background's pieces of the window: x, y, width, height, and how dark a pane it lies under.
+fn sky_pieces(s: State) -> Vec<(f32, f32, f32, f32, f32)> {
+    let h = s.h - BAR_H
+    let (a, q) = (round_to(s.side_w, s.scale), round_to(s.queue_w, s.scale))
+    [(a, 0.0, max0(s.w - a - q), h, 0.0), (0.0, 0.0, a, h, 0.3), (s.w - q, 0.0, q, h, 0.42), (0.0, h, s.w, BAR_H, 0.55), (0.0, 0.0, s.w, h, 0.0)]
+}
+
+/// The next frame of the moving background, 30 times a second at most.
+priv fn Loop.skies(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost } {
+    let ticked = s.beat != l.beat
+    let slid = l.drawn != s.side_w + s.queue_w * 7.0
+    if !ticked && !s.dirty && !slid { return }
+    l.beat = s.beat
+    l.drawn = s.side_w + s.queue_w * 7.0
+    let moving: i32 = if ticked && s.playing && s.moving { 1 } else { 0 }
+    let pieces = sky_pieces(s)
+    for i in 0..5 {
+        let (x, y, w, h, dark) = pieces[i]
+        if w < 1.0 || (if i == 4 { !s.now && s.now_x == 0.0 } else { i != 3 && s.now_x >= 1.0 }) { continue }
+        let (nw, nh) = (between(w * 160.0 / s.w, 12.0, 160.0).to_u32(), between(h * 90.0 / s.h, 12.0, 90.0).to_u32())
+        let b = Vec.filled<u8>((nw * nh * 4).to_u64(), 0)
+        if Host.sky(mut b, nw, nh, moving, i.to_u32(), [x / s.w, y / s.h, w / s.w, h / s.h, dark]) == 0 { continue }
+        r.with_window(.Main) { mut w => s.sky[i] = w.replace_image(s.sky[i], b, nw.to_u64(), nh.to_u64()) }
+        r.invalidate(.Main)
+    }
+}
+
+/// mpv's volume is a cube: 60 dB per tenfold. Loud songs are turned down to YouTube's level.
+priv fn percent(s: State) -> f64 {
+    let quieter = if s.level && s.loudness > 0.0 { std.f64.pow(10.0, -s.loudness / 60.0) } else { 1.0 }
+    s.volume.to_f64() * 100.0 * quieter
+}
+
+priv fn Loop.sounds(mut l: Loop, mut s: State) needs { Host } {
+    let todo = s.sound.clone()
+    s.sound = []
+    for x in todo {
+        match x {
+            .Pause { on } => Host.pause(if on { 1 } else { 0 })
+            .Seek { to } => Host.seek(to)
+            .Volume => Host.volume(percent(s))
+        }
+    }
+    let was = s.player
+    Host.player(mut s.player)
+    if s.player.generation != s.generation { s.player = was; return }
+    if !s.loaded { return }
+    let id = s.playing_id()
+    if s.player.failed != 0 && s.fallback != s.generation {
+        // mpv finds the song itself with yt-dlp when YouTube refuses the quick way.
+        s.fallback = s.generation
+        Host.play("https://music.youtube.com/watch?v=$id", s.generation, s.start_at, if s.playing { 0 } else { 1 })
+        return
+    }
+    if s.playing && s.reported != s.generation && s.player.position > 20.0 {
+        s.reported = s.generation
+        s.asks.push(.Played { id: id.clone() })
+    }
+    if s.player.ended != 0 && s.playing { s.next(false) }
+}
+
+priv fn Loop.stream(mut l: Loop, mut s: State, generation: u64, stream: Stream) needs { Host } {
+    if generation != s.generation { return }
+    s.loudness = stream.loudness
+    Host.volume(percent(s))
+    let refused = stream.url.len() == 0
+    if refused { s.fallback = s.generation }
+    Host.play(if refused { "https://music.youtube.com/watch?v=${s.playing_id()}" } else { stream.url }, generation, s.start_at, if s.playing { 0 } else { 1 })
+    s.loaded = true
+    s.player = PlayerState { position: s.start_at, generation, loading: 1 }
+}
+
+priv fn repeat_name(r: Repeat) -> str { match r { .Off => "off", .All => "all", .One => "one" } }
+
+/// Tells the desktop widget (host.h's socket) and media keys what's playing.
+priv fn Loop.tell(mut l: Loop, s: State) needs { Host } {
+    let t = s.song() ?? Track {}
+    let pos = s.position()
+    let playing = s.playing && t.id.len() > 0
+    let art = if t.thumb.len() > 0 { sized(t.thumb, 544) } else { "" }
+    let vol = (s.volume * 100.0 + 0.5).to_u64()
+    let line = "{\"type\":\"state\",\"video_id\":${q(t.id)},\"title\":${q(t.title)},\"artist\":${q(t.artist_line())},\"album\":${if t.album.name.len() > 0 { q(t.album.name) } else { "null" }},\"cover_url\":${if art.len() > 0 { q(art) } else { "null" }},\"playing\":$playing,\"liked\":${s.likes(t.id)},\"repeat\":\"${repeat_name(s.repeat)}\",\"shuffle\":${s.shuffle},\"volume\":${vol.to_f64() / 100.0},\"position\":${pos.to_u64()},\"duration\":${s.duration().to_u64()},\"hearts\":${s.hearts},\"pinned\":${s.is_pinned(t.id)},\"pins\":${s.pins}}"
+    if line != l.said {
+        l.said = line.clone()
+        Host.publish(0, line)
+        Host.media("${t.id}\x1f${t.title}\x1f${t.artist_line()}\x1f${t.album.name}\x1f$art\x1f${repeat_name(s.repeat)}\x1f${if s.shuffle { "1" } else { "" }}", if playing { 1 } else { 0 }, pos, s.duration(), s.volume.to_f64())
+    }
+    let key = "${t.id}/${s.lyrics_state}"
+    if key != l.media {
+        l.media = key
+        let lines: str = ""
+        for x in s.lyrics.lines {
+            if lines.len() > 0 { lines.push(",") }
+            lines.push("{\"time\":${x.time},\"text\":${q(x.text)}}")
+        }
+        Host.publish(1, "{\"type\":\"lyrics\",\"video_id\":${q(t.id)},\"status\":\"${if t.id.len() == 0 { "none" } else { s.lyrics_state }}\",\"source\":${q(s.lyrics.source)},\"lines\":[$lines]}")
+    }
+}
+
+/// A command from the media keys, the widget or a shortcut of the desktop's.
+fn command(mut s: State, line: str) -> Msg {
+    let v = std.json.Value.parse(line) ?? .Null
+    let num: Option<f64> = if at(v, "value") is .Some(x) { x.as_f64() } else { .None }
+    let yes: Option<bool> = if at(v, "value") is .Some(x) { x.as_bool() } else { .None }
+    match str_at(v, "cmd") {
+        "toggle" => .Toggle_play
+        "play" => if s.playing { .Nothing } else { .Toggle_play }
+        "pause" => if s.playing { .Toggle_play } else { .Nothing }
+        "next" => .Next
+        "prev" => .Prev
+        "volume_up" => .Volume { to: s.volume + 0.05 }
+        "volume_down" => .Volume { to: s.volume - 0.05 }
+        "set_volume" => .Volume { to: (num ?? s.volume.to_f64()).to_f32() }
+        "like" => { s.hearts += 1; if yes is .Some(on) && on == s.likes(s.playing_id()) { .Nothing } else { .LikePlaying } }
+        "pin" => { s.pins += 1; if yes is .Some(on) && on == s.is_pinned(s.playing_id()) { .Nothing } else { .PinPlaying } }
+        "shuffle" => .Shuffle
+        "repeat" => .Repeat
+        "seek" => .SeekTo { to: num ?? 0.0 }
+        "seek_by" => .SeekBy { by: num ?? 0.0 }
+        "quit" => .Quit
+        _ => .Nothing
+    }
+}
+
+/// Everything between two frames.
+priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>) needs { Host, ui.WindowHost, std.sys.Clock } {
+    Host.wake_clear()
+    // `send` redraws the other windows only, so what arrives here asks for this one itself.
+    let fresh = false
+    loop {
+        let .Ok(n) = news.try_recv() else { break }
+        if n is .Stream { generation, stream } { l.stream(mut s, generation, stream); continue }
+        let _ = r.send(mut s, .Main, .Heard { news: move n }, update)
+        fresh = true
+    }
+    let b = Vec.filled<u8>(4096, 0)
+    loop {
+        let n = Host.command_next(mut b)
+        if n <= 0 { break }
+        let m = command(mut s, text_of(b, n.to_u64()))
+        let _ = r.send(mut s, .Main, move m, update)
+        fresh = true
+    }
+    if fresh { r.invalidate(.Main) }
+    l.sounds(mut s)
+    l.glides(mut s, mut r)
+    l.slides(mut s, mut r)
+    if s.dirty { l.pictures(mut s, mut r) }
+    l.arrivals(mut s, mut r)
+    l.skies(mut s, mut r)
+    if s.asks.len() > 0 {
+        for a in s.asks { let _ = asks.send(a.clone()) }
+        s.asks = []
+        Host.ask()
+    }
+    if s.copied.len() > 0 { let text = s.copied.clone(); s.copied = ""; r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
+    let second = s.position().to_u64()
+    if s.dirty || second != l.second { l.second = second; l.tell(s) }
+    s.dirty = false
+    // The queue and place in the song, every few seconds at most.
+    l.ticks += 1
+    if s.save && l.ticks > l.saved + 100 { l.saved = l.ticks; s.save = false; keep_prefs(s) }
+}
+
+fn keep_prefs(s: State) needs { Host } { let _ = Host.store_put("prefs", std.json.encode(s.prefs())) }
+
+fn load_state() -> State needs { Host } {
+    let prefs = std.json.decode<Prefs>(stored("prefs")) catch { _ => import_prefs() }
+    let s = State.new(prefs)
+    // The first frame shows what was there last time.
+    for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }
+    if s.pages.get_view("liked") is .Some(p) { for t in p.tracks { s.liked.insert(t.id.clone(), true) } }
+    for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: false }) }
+    s.asks.push(.Open { key: "charts:${s.country}", force: false })
+    s.asks.push(.Open { key: "charts:ZZ", force: false })
+    if s.song() is .Some(t) { s.lyrics = Lyrics { id: t.id.clone() }; s.lyrics_state = "loading"; s.asks.push(.Lyrics { track: t }) }
+    s
+}
+
+fn fonts(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Env } {
+    let dir = std.os.env("YTM_FONTS") ?? "${std.os.env("HOME") ?? ""}/.local/lib/ytm-blood/fonts"
+    let set = ui.app.FontSet.new()
+    set.add(REGULAR, "$dir/Inter-Regular.ttf")
+    set.add(MEDIUM, "$dir/Inter-Medium.ttf")
+    set.add(SEMI, "$dir/Inter-SemiBold.ttf")
+    set.add(HEAVY, "$dir/Inter-ExtraBold.ttf")
+    set.add(ICONS, "$dir/icons.ttf")
+    set.add(ui.FACE_REGULAR, "$dir/Inter-Regular.ttf")
+    for i in 0..SCRIPTS.len() {
+        let (_, _, regular, bold) = SCRIPTS[i]
+        set.add(SCRIPT_FACE + i.to_u8() * 2, "/usr/share/fonts/$regular")
+        set.add(SCRIPT_FACE + i.to_u8() * 2 + 1, "/usr/share/fonts/$bold")
+    }
+    r.set_fonts(move set)
+}
+
+/// Runs offscreen, for looking at and timing the app without a window: `ytm --script STEP...`,
+/// where a step is `wait:MS`, `shot:FILE.png`, `go:PAGE`, `scroll:POINTS`, `size:WxH`,
+/// `time:FRAMES` (scrolls that many and prints how long each took), or a command's name.
+priv fn Loop.act(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, script: Vec<str>, fd: i32) needs { Host, ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    for step in script[1..script.len()] {
+        let arg = key_id(step)
+        let n = std.num.parse_u64(arg) ?? 0
+        let until = std.sys.Clock.now()
+        let frames: u64 = 1
+        match key_kind(step) {
+            "wait" => until += n * 1_000_000
+            "go" => { let _ = r.send(mut s, .Main, .Go { key: arg }, update) }
+            "scroll" => { let _ = r.send(mut s, .Main, .Scroll { dy: n.to_f32() / 2.5, t: until }, update) }
+            "time" => frames = n
+            "play" => { let _ = r.send(mut s, .Main, .PlaySong { shelf: -1, ix: n }, update) }
+            "dial" => { let _ = r.send(mut s, .Main, .Dial { n }, update) }
+            "now" => { let _ = r.send(mut s, .Main, .Now { open: n == 1 }, update) }
+            "queue" => { let _ = r.send(mut s, .Main, .QueueOpen, update) }
+            "rail" => { let _ = r.send(mut s, .Main, .Rail, update) }
+            "search" => { let _ = r.send(mut s, .Main, .Query { text: arg }, update); let _ = r.send(mut s, .Main, .Search, update) }
+            "menu" => { if s.song() is .Some(t) { let _ = r.send(mut s, .Main, .MenuAt { menu: track_menu(t, 500.0, 260.0) }, update) } }
+            "shot" => {}
+            _ => { let m = command(mut s, "{\"cmd\":${q(step)}}"); let _ = r.send(mut s, .Main, move m, update) }
+        }
+        let gpu = Host.gpu_us()
+        let took: Vec<u64> = []
+        let work: Vec<u64> = []
+        let drawn: Vec<u64> = []
+        let rest: Vec<u64> = []
+        r.invalidate(.Main)
+        loop {
+            let t0 = std.sys.Clock.now()
+            let c0 = Host.cpu_us()
+            let i0 = Host.work()
+            if frames > 1 { let _ = r.send(mut s, .Main, .Scroll { dy: if (frames / 200) % 2 == 0 { 8.0 } else { -8.0 }, t: until + took.len() * 6_000_000 }, update); r.wake_now() }
+            if !r.next(mut s, |s, mut sh| shell(s, mut sh, fd), draw, update) { return }
+            let i1 = Host.work()
+            l.turn(mut s, mut r, asks, news)
+            drawn.push((i1 - i0) / 1000)
+            rest.push((Host.work() - i1) / 1000)
+            work.push(Host.cpu_us() - c0)
+            took.push((std.sys.Clock.now() - t0) / 1000)
+            frames = frames.saturating_sub(1)
+            if frames == 0 && std.sys.Clock.now() >= until { break }
+        }
+        if key_kind(step) == "time" {
+            // Offscreen, a turn also waits for the GPU to finish; a window doesn't.
+            spread("whole turn", mut took)
+            spread("own work", mut work)
+            std.sys.Stdio.eprintln("GPU ${(Host.gpu_us() - gpu) / work.len()} us a frame")
+            drawn.sort()
+            rest.sort()
+            let k = drawn.len()
+            std.sys.Stdio.eprintln("thousand instructions a frame: drawing ${drawn[k / 2]} (p99 ${drawn[k * 99 / 100]}), the rest ${rest[k / 2]} (p99 ${rest[k * 99 / 100]})")
+        }
+        if key_kind(step) == "shot" { r.with_window(.Main) { mut w => let _ = w.screenshot(key_id(step)) } }
+    }
+}
+
+priv fn spread(name: str, mut took: Vec<u64>) needs { std.sys.Stdio } {
+    took.sort()
+    let k = took.len()
+    std.sys.Stdio.eprintln("$name  $k frames  p50 ${took[k / 2]} us  p95 ${took[k * 95 / 100]} us  p99 ${took[k * 99 / 100]} us  worst ${took[k - 1]} us  over 6.06 ms: ${[x for x in took if x > 6060].len()}")
+}
+
+pub fn ytm.main() {
+    provide { std.sys.Host, std.tasks.PoolTasks, Host, ui.WindowHost } {
+        if Host.start() != 0 { std.sys.Stdio.eprintln("The sound and network library didn't start."); return }
+        let read_only = (std.os.env("YTM_READ_ONLY") ?? "").len() > 0
+        let asks = std.sync.Channel.new<Ask>(0)
+        let news = std.sync.Channel.new<News>(0)
+        scope {
+            let worker = fork { work(asks, news, read_only) }
+            let script = std.os.args()
+            let offscreen = script.len() > 0 && script[0] == "--script"
+            let r = if offscreen { ui.app.Runner.open_headless<Win, Msg>(.Scale1x) } else { ui.app.Runner.open<Win, Msg>() }
+            fonts(mut r)
+            let s = load_state()
+            if offscreen { s.w = (std.num.parse_u64(std.os.env("YTM_W") ?? "") ?? 1280).to_f32(); s.h = (std.num.parse_u64(std.os.env("YTM_H") ?? "") ?? 800).to_f32() }
+            let l = Loop { names: Map.new<u64, str>() }
+            let fd = Host.wake_fd()
+            if offscreen { r.set_idle_wait_ms(5); l.act(mut s, mut r, asks, news, script, fd) }
+            else {
+                // Each frame of a scroll, timed, to see what makes one late.
+                let trace = (std.os.env("YTM_TRACE") ?? "").len() > 0
+                let t0 = std.sys.Clock.now()
+                let c0 = Host.cpu_us()
+                while r.next(mut s, |s, mut sh| shell(s, mut sh, fd), draw, update) {
+                    if r.open_count() == 0 { std.sys.Stdio.eprintln("No window: there's no display, or no GPU with Vulkan."); break }
+                    let t1 = std.sys.Clock.now()
+                    let busy = l.at != 0
+                    l.turn(mut s, mut r, asks, news)
+                    let t2 = std.sys.Clock.now()
+                    if trace && busy { std.sys.Stdio.eprintln("frame ${(t2 - t0) / 1000} us, drawing and waiting ${(t1 - t0) / 1000}, own cpu ${Host.cpu_us() - c0}, after ${(t2 - t1) / 1000}") }
+                    t0 = t2
+                    c0 = Host.cpu_us()
+                }
+            }
+            keep_prefs(s)
+            r.close()
+            Host.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move news)
+    }
+}

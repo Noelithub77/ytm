@@ -1,0 +1,79 @@
+/// The C side (`host/host.h`): network, pictures, sound, sign-in, media keys and the disk cache.
+namespace ytm
+
+@repr(C) @derive(Copy)
+struct HostEvent {
+    kind: u32 = 0
+    status: u32 = 0
+    id: u64 = 0
+    len: u64 = 0
+    w: u32 = 0
+    h: u32 = 0
+    color: u32 = 0
+    extra_len: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+struct PlayerState {
+    position: f64 = 0.0
+    duration: f64 = 0.0
+    generation: u64 = 0
+    playing: u32 = 0
+    loading: u32 = 0
+    ended: u32 = 0
+    failed: u32 = 0
+}
+
+/// Every call is safe from any thread; `reply_*` belong to the worker and `image_*` to the UI.
+shareable extern service Host {
+    fn start() -> i32 = "ytmh_start"
+    fn stop() = "ytmh_stop"
+    fn wake_fd() -> i32 = "ytmh_wake_fd"
+    fn rust_file(name: [u8], mut out: [u8]) -> u64 = "ytmh_rust_file"
+    fn cpu_us() -> u64 = "ytmh_cpu_us"
+    fn work() -> u64 = "ytmh_work"
+    fn gpu_us() -> u64 = "ytmh_gpu_us"
+    fn wake() = "ytmh_wake"
+    fn wake_clear() = "ytmh_wake_clear"
+    fn request(id: u64, url: [u8], head: [u8], body: [u8], timeout_ms: u32) = "ytmh_request"
+    fn ask() = "ytmh_ask"
+    fn reply_wait(mut out: HostEvent) -> i32 = "ytmh_reply_wait"
+    fn reply_take(mut out: [u8]) -> u64 = "ytmh_reply_take"
+    fn image(id: u64, url: [u8], px: u32) = "ytmh_image"
+    fn image_next(mut out: HostEvent) -> i32 = "ytmh_image_next"
+    fn image_take(mut out: [u8]) -> u64 = "ytmh_image_take"
+    fn sky(mut out: [u8], w: u32, h: u32, moving: i32, piece: u32, at: [f32]) -> i32 = "ytmh_sky"
+    fn play(url: [u8], generation: u64, at: f64, paused: u32) = "ytmh_play"
+    fn pause(paused: u32) = "ytmh_pause"
+    fn seek(seconds: f64) = "ytmh_seek"
+    fn volume(percent: f64) = "ytmh_volume"
+    fn filter(af: [u8]) = "ytmh_filter"
+    fn speed(speed: f64) = "ytmh_speed"
+    fn player(mut out: PlayerState) = "ytmh_player"
+    fn secret_load(mut out: [u8]) -> u64 = "ytmh_secret_load"
+    fn secret_save(s: [u8]) -> i32 = "ytmh_secret_save"
+    fn command_next(mut out: [u8]) -> i32 = "ytmh_command_next"
+    fn publish(which: u32, line: [u8]) = "ytmh_publish"
+    fn media(fields: [u8], playing: u32, position: f64, duration: f64, volume: f64) = "ytmh_media"
+    fn owns_desktop() -> i32 = "ytmh_owns_desktop"
+    fn store_get(key: [u8], mut out: [u8]) -> u64 = "ytmh_store_get"
+    fn store_put(key: [u8], body: [u8]) -> i32 = "ytmh_store_put"
+    fn store_age(key: [u8]) -> i64 = "ytmh_store_age"
+    fn sha1_hex(s: [u8], mut out: [u8]) -> u64 = "ytmh_sha1_hex"
+    fn timezone(mut out: [u8]) -> u64 = "ytmh_timezone"
+    fn utc_offset_minutes() -> i32 = "ytmh_utc_offset_minutes"
+}
+
+/// The first `n` bytes of `b` as text, empty when they aren't UTF-8.
+fn text_of(b: Vec<u8>, n: u64) -> str { std.text.from_utf8_slice(b[0..n]) ?? "" }
+
+/// A page kept on disk, or empty text.
+fn stored(key: str) -> str needs { Host } {
+    let size: u64 = 128 * 1024
+    loop {
+        let b = Vec.filled<u8>(size, 0)
+        let n = Host.store_get(key, mut b)
+        if n <= size { return text_of(b, n) }
+        size = n
+    }
+}

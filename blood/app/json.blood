@@ -1,0 +1,59 @@
+/// Short steps through YouTube's deep JSON.
+namespace ytm
+
+priv fn small_number(s: view str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 4 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// What `path` ("a/b/0/c") leads to; a number steps into a list.
+fn at(v: std.json.Value, path: str) -> Option<view std.json.Value> from { v } {
+    let cur: view std.json.Value = v
+    let from: u64 = 0
+    loop {
+        let to = path.find_from("/", from) ?? path.len()
+        let part: view str = path[from..to]
+        let next = if cur.is_array() {
+            let .Some(ix) = small_number(part) else { return .None }
+            cur.at_view(ix)
+        } else { cur.get_first_view(part) }
+        let .Some(n) = next else { return .None }
+        cur = n
+        if to == path.len() { return .Some(cur) }
+        from = to + 1
+    }
+}
+
+fn str_at(v: std.json.Value, path: str) -> str {
+    if at(v, path) is .Some(x) { if x.as_str() is .Some(s) { return s } }
+    ""
+}
+
+fn has(v: std.json.Value, path: str) -> bool {
+    if at(v, path) is .Some(x) { !x.is_null() } else { false }
+}
+
+/// The list at `path`, one step per item.
+fn each(v: std.json.Value, path: str, f: |std.json.Value| -> ()) {
+    let .Some(list) = at(v, path) else { return }
+    if !list.is_array() { return }
+    for i in 0..list.len() { if list.at_view(i) is .Some(x) { f(x) } }
+}
+
+fn count_at(v: std.json.Value, path: str) -> u64 {
+    if at(v, path) is .Some(x) { if x.is_array() { return x.len() } }
+    0
+}
+
+/// The text of a `{runs: [{text}]}` at `path`.
+fn runs_at(v: std.json.Value, path: str) -> str {
+    let out: str = ""
+    each(v, "$path/runs") { r => out.push(str_at(r, "text")) }
+    out
+}

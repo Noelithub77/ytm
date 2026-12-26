@@ -23,9 +23,11 @@ Usage: ./ops <command> [--json]
   rollback         put ytm-rs.previous back
   sync-upstream    fetch grapedjuice/ytm-rs and merge its main into this branch
                    (stops on a conflict, leaving it for you to resolve)
+  blood            build the Blood version (blood/) and install it beside this one, as
+                   "YT Music (Blood)". Add --restart to restart a running one.
   status           installed build, running state and upstream drift
 
-Effects: deploy and rollback replace the installed binary; sync-upstream changes the
+Effects: deploy, blood and rollback replace the installed binary; sync-upstream changes the
 working tree. Nothing is pushed.
 EOF
 }
@@ -123,6 +125,38 @@ EOF
     mv -f "$exe.rolled-back" "$exe.previous"
     echo "rollback" > "$lib/build.txt"
     emit command rollback installed "$exe" previous "$exe.previous" running "$(running && echo true || echo false)"
+    ;;
+
+  blood)
+    [[ -x ~/.blood/bin/blood ]] || { log "the Blood toolchain isn't installed: see blood/README.md"; exit 1; }
+    start=$(date +%s)
+    "$root/blood/build.sh" >&2
+    built=$(( $(date +%s) - start ))
+    blib="$HOME/.local/lib/ytm-blood"
+    [[ -f "$blib/ytm-blood" ]] && cp -f "$blib/ytm-blood" "$blib/ytm-blood.previous"
+    cp -f "$root/blood/target/ytm-blood" "$blib/ytm-blood.new" && mv -f "$blib/ytm-blood.new" "$blib/ytm-blood"
+    ln -sf "$blib/ytm-blood" "$HOME/.local/bin/ytm-blood"
+    cat > "$(dirname "$desktop")/ytm-blood.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=YT Music (Blood)
+GenericName=Music Player
+Comment=YouTube Music client, the Blood version
+Exec=$blib/ytm-blood
+Icon=${XDG_DATA_HOME:-$HOME/.local/share}/ytm-rs/icons/official.png
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=youtube;music;player;blood;
+StartupWMClass=ytm-blood
+EOF
+    restarted=false
+    if $restart && pgrep -x ytm-blood >/dev/null; then
+      pkill -x ytm-blood || true
+      for _ in $(seq 50); do pgrep -x ytm-blood >/dev/null || break; sleep 0.1; done
+      setsid -f "$blib/ytm-blood" >/dev/null 2>&1 < /dev/null
+      restarted=true
+    fi
+    emit command blood build_seconds "$built" installed "$blib/ytm-blood" restarted "$restarted"
     ;;
 
   sync-upstream)

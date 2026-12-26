@@ -1,0 +1,295 @@
+/// What each message does.
+namespace ytm
+
+fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
+    if !(msg is .Tick) && !(msg is .Wake) { s.dirty = true }
+    match move msg {
+        .Wake | .Nothing => {}
+        .Tick => { s.beat += 0.033; s.fading = s.fading.saturating_sub(1) }
+        .Window { w, h, scale } => { s.w = w; s.h = h; s.scale = scale }
+        .Go { key } => s.go(key)
+        .Press { what } => {
+            // Presses don't say they're repeats. The desktop's come 250 ms after the press and
+            // then every 25.
+            s.held_n += 1
+            if s.holding && what == s.held { c.after(std.time.millis(90), .HoldOver { n: s.held_n }); return }
+            s.held = what.clone()
+            s.holding = false
+            c.after(std.time.millis(225), .HoldFrom { n: s.held_n })
+            c.after(std.time.millis(290), .HoldOver { n: s.held_n })
+            match what {
+                "play" => s.play_pause()
+                "now" => { if s.now || s.queue.len() > 0 { s.now = !s.now; s.lyrics_home() } }
+                "queue" => { s.queue_open = !s.queue_open; s.sliding = ""; s.save = true }
+                "full" => c.fullscreen()
+                "refresh" => { let key = s.page.clone(); s.open(key, true) }
+                _ => {
+                    let on = !s.now && s.page == what
+                    s.now = false
+                    if !on { s.go(what) } else if what == "home" { s.step_back() } else { s.go("home") }
+                }
+            }
+        }
+        .HoldFrom { n } => { if n == s.held_n { s.holding = true } }
+        .HoldOver { n } => { if n == s.held_n { s.holding = false } }
+        .Step { by } => {
+            let at: u64 = 99
+            for i in 0..TABS.len() { if !s.now && NAV[nav_of(s.page)].0 == TABS[i] { at = i } }
+            let n: i64 = 5
+            let to = if at > 4 { if by > 0 { 0 } else { 4 } } else { (at.to_i64() + by + n) % n }
+            s.go(TABS[to.to_u64()])
+        }
+        .Back => { if s.now { s.now = false } else { s.step_back() } }
+        .Forward => {
+            let n = s.forward.len()
+            if n > 0 {
+                let key = s.forward[n - 1].clone()
+                drop_at(mut s.forward, s.forward.len() - 1)
+                s.back.push(s.page.clone())
+                s.page = key.clone()
+                s.glide = Glide {}
+                s.open(key, false)
+            }
+        }
+        .Refresh => { let key = s.page.clone(); s.open(key, true) }
+        .Scroll { dy, t } => {
+            let z = sizes(s.room(), s.room())
+            let rows = page_rows(s, z)
+            let most = max0(total_h(rows) - s.tall())
+            let from = between(s.scroll.get(s.page) ?? 0.0, 0.0, most)
+            let to = s.glide.scroll(from, 0.0, most, dy, t.to_f64() / 1000000000.0)
+            s.scroll.insert(s.page.clone(), to)
+            s.sliding = ""
+            if to > most - 900.0 && s.more_asked != s.page {
+                if s.pages.get_view(s.page) is .Some(p) {
+                    if p.more.len() > 0 {
+                        s.more_asked = s.page.clone()
+                        s.asks.push(.More { key: s.page.clone(), token: p.more.clone() })
+                    }
+                }
+            }
+        }
+        .QueueScroll { dy, t } => {
+            let most = max0(s.queue.len().to_f32() * QUEUE_ROW + 16.0 - (s.h - BAR_H - QUEUE_TOP))
+            s.queue_y = s.queue_glide.scroll(between(s.queue_y, 0.0, most), 0.0, most, dy, t.to_f64() / 1000000000.0)
+        }
+        .LyricsScroll { dy, t } => {
+            s.lyrics_y = s.lyrics_glide.scroll(s.lyrics_y, -20000.0, 20000.0, dy, t.to_f64() / 1000000000.0)
+            c.after(std.time.millis(4000), .LyricsFollow)
+        }
+        .LyricsFollow => { if s.lyrics.synced && !s.lyrics_glide.moving() { s.lyrics_home() } }
+        .Along { shelf, to } => { s.sliding = shelf.clone(); s.along.insert(shelf, to) }
+        .Query { text } => { s.query = text }
+        .Search => {
+            let q = s.query.trim().clone()
+            if q.len() > 0 { c.focus(ui.Id.none()); s.go("search:$q") }
+        }
+        .FocusSearch => { s.now = false; c.focus(search_id()) }
+        .Escape => {
+            c.focus(ui.Id.none())
+            if s.drag is .Some(_) { s.drag = .None }
+            else if s.menu is .Some(_) { s.menu = .None }
+            else { s.now = false }
+        }
+        .PlaySong { shelf, ix } => {
+            let key = if shelf == -2 { "charts:${s.place()}" } else if shelf == -3 { "charts:ZZ" } else { s.page.clone() }
+            let .Some(p) = s.pages.get_view(key) else { return }
+            let list: Vec<Track> = if shelf >= 0 { if shelf.to_u64() < p.shelves.len() { p.shelves[shelf.to_u64()].tracks.clone() } else { [] } } else { p.tracks.clone() }
+            if ix >= list.len() { return }
+            if list[ix].id == s.playing_id() { s.play_pause(); return }
+            // A search result starts its own radio; a list plays on.
+            if key.starts_with("search") { s.play_list([list[ix].clone()], 0, key) } else { s.play_list(list, ix, key) }
+        }
+        .PlayAll { shuffle } => {
+            let .Some(p) = s.pages.get_view(s.page) else { return }
+            let list = p.tracks.clone()
+            if list.len() == 0 { return }
+            s.shuffle = shuffle
+            let ix = if shuffle { (s.turn * 7919) % list.len() } else { 0 }
+            if shuffle { list.swap(0, ix) }
+            s.play_list(list, 0, s.page.clone())
+        }
+        .OpenCard { shelf, ix } => {
+            let .Some(p) = s.pages.get_view(s.page) else { return }
+            if shelf < p.shelves.len() && ix < p.shelves[shelf].cards.len() { let card = p.shelves[shelf].cards[ix].clone(); s.open_card(card) }
+        }
+        .Dial { n } => {
+            let all = s.dials()
+            if n >= all.len() { return }
+            if all[n].kind is .Song && all[n].id == s.playing_id() { s.play_pause() } else { let card = all[n].clone(); s.open_card(card) }
+        }
+        .DialPin { n } => {
+            let all = s.dials()
+            if n < all.len() { s.set_pin(all[n].kind is .Song, all[n].id, !all[n].pinned, mut c) }
+        }
+        .DialDrag { n, x, y, over } => { s.drag = .Some(n); s.drag_x = x; s.drag_y = y; s.drag_over = over }
+        .DialDrop => {
+            if s.drag is .Some(from) {
+                let ids: Vec<str> = [d.id.clone() for d in s.dials()]
+                if from < ids.len() && s.drag_over < ids.len() && from != s.drag_over {
+                    let id = ids[from].clone()
+                    drop_at(mut ids, from)
+                    put_at(mut ids, s.drag_over, id)
+                    s.dial_order = ids
+                    s.sliding = "dials"
+                    s.save = true
+                }
+            }
+            s.drag = .None
+        }
+        .QueueJump { ix } => { if ix == s.at { s.play_pause() } else { s.at = ix; s.start() } }
+        .QueueRemove { ix } => {
+            if ix >= s.queue.len() || ix == s.at { return }
+            drop_at(mut s.queue, ix)
+            if ix < s.at { s.at -= 1 }
+            s.save = true
+        }
+        .QueueClear => {
+            let now: Vec<Track> = if s.song() is .Some(t) { [t] } else { [] }
+            s.queue = now; s.at = 0; s.queue_y = 0.0; s.unshuffled = []; s.save = true
+        }
+        .Set { what } => {
+            match what {
+                "autoplay" => { s.autoplay = !s.autoplay }
+                "moving" => { s.moving = !s.moving }
+                _ => { s.level = !s.level; s.sound.push(.Volume) }
+            }
+            s.save = true
+        }
+        .Dislike { track } => {
+            s.menu = .None
+            if s.likes(track.id) { s.liked.insert(track.id.clone(), false) }
+            s.asks.push(.Dislike { id: track.id.clone() })
+            s.say("Disliked: YouTube will play less like it", mut c)
+            if track.id == s.playing_id() { s.next(true) }
+        }
+        .Lists => { if s.menu is .Some(m) { let next = Menu { lists: true, track: m.track.clone(), card: m.card.clone(), x: m.x, y: m.y, song: m.song, dial: m.dial }; s.menu = .Some(next) } }
+        .Put { list, name, track } => { s.menu = .None; s.asks.push(.Put { list, id: track.id.clone() }); s.say("Added to $name", mut c) }
+        .Toggle_play => s.play_pause()
+        .Next => s.next(true)
+        .Prev => s.prev()
+        .SeekBy { by } => {
+            if s.queue.len() == 0 { return }
+            // Short of the end: a press too many shouldn't finish the song.
+            s.goal = .Some(std.f64.clamp(s.position() + by, 0.0, if s.duration() > 1.0 { s.duration() - 1.0 } else { 0.0 }))
+            s.goal_n += 1
+            c.after(std.time.millis(300), .SeekLand { n: s.goal_n })
+        }
+        .SeekLand { n } => { if n == s.goal_n { if s.goal is .Some(to) { s.seek(to) } } }
+        .SeekTo { to } => s.seek(to)
+        .SeekDrag { at } => { s.seeking = .Some(at) }
+        .SeekDone { at } => { s.seeking = .None; s.seek(at.to_f64() * s.duration()) }
+        .Volume { to } => { s.volume = between(to, 0.0, 1.0); s.sound.push(.Volume); s.save = true }
+        .Mute => {
+            if s.volume > 0.005 { s.unmute = s.volume; s.volume = 0.0 } else { s.volume = s.unmute }
+            s.sound.push(.Volume)
+        }
+        .Shuffle => s.set_shuffle(!s.shuffle)
+        .Repeat => { s.repeat = match s.repeat { .Off => .All, .All => .One, .One => .Off }; s.save = true }
+        .Like { track } => { let on = !s.likes(track.id); s.set_like(track, on); s.menu = .None; s.say(if on { "Added to Liked songs" } else { "Removed from Liked songs" }, mut c) }
+        .LikePlaying => { if s.song() is .Some(t) { let on = !s.likes(t.id); s.set_like(t, on) } }
+        .PinPlaying => { if s.song() is .Some(t) { let on = !s.is_pinned(t.id); s.set_pin(true, t.id, on, mut c) } }
+        .Now { open } => { if !open || s.queue.len() > 0 { s.now = open; s.lyrics_home() } }
+        .QueueOpen => { s.queue_open = !s.queue_open; s.sliding = ""; s.save = true }
+        .Rail => { s.rail = !s.rail; s.sliding = ""; s.save = true }
+        .LyricsShow => { s.show_lyrics = !s.show_lyrics }
+        .MenuAt { menu } => { s.menu = .Some(move menu) }
+        .MenuClose => { s.menu = .None }
+        .PlayNext { track } => {
+            s.menu = .None
+            if s.queue.len() == 0 { s.play_list([track], 0, ""); return }
+            put_at(mut s.queue, s.at + 1, track)
+            s.say("Playing next", mut c)
+        }
+        .AddQueue { track } => {
+            s.menu = .None
+            if s.queue.len() == 0 { s.play_list([track], 0, ""); return }
+            s.queue.push(track)
+            s.say("Added to the queue", mut c)
+        }
+        .Radio { track } => { s.menu = .None; s.play_list([track], 0, "") }
+        .Pin { song, id, on } => { s.menu = .None; s.set_pin(song, id, on, mut c) }
+        .Copy { text } => { s.menu = .None; s.copied = text; s.say("Link copied", mut c) }
+        .ToastOver { n } => { if n == s.toast_n { s.toast = "" } }
+        .Country => { s.at_home = !s.at_home; s.open("charts", false) }
+        .Heard { news } => { let _ = s.hear(move news, mut c) }
+        .Quit => c.quit()
+        .Fullscreen => c.fullscreen()
+    }
+}
+
+fn State.step_back(mut s: State) {
+    let n = s.back.len()
+    if n == 0 { return }
+    let key = s.back[n - 1].clone()
+    drop_at(mut s.back, s.back.len() - 1)
+    s.forward.push(s.page.clone())
+    s.page = key.clone()
+    s.glide = Glide {}
+    s.sliding = ""
+    s.open(key, false)
+}
+
+fn State.set_shuffle(mut s: State, on: bool) {
+    if on == s.shuffle { return }
+    s.shuffle = on
+    s.save = true
+    if on { s.mix(); return }
+    if s.unshuffled.len() == 0 { return }
+    let id = s.playing_id()
+    let back = s.unshuffled.clone()
+    // Songs added since the shuffle stay, at the end.
+    let had = Set.new<str>()
+    for t in back { let _ = had.insert(t.id.clone()) }
+    for t in s.queue { if had.insert(t.id.clone()) { back.push(t.clone()) } }
+    s.queue = back
+    s.unshuffled = []
+    for i in 0..s.queue.len() { if s.queue[i].id == id { s.at = i; break } }
+}
+
+/// Something the worker found out. True when it changes what's on screen.
+fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
+    match move n {
+        .Page { key, page, live: _ } => {
+            if s.pages.get_view(key) is .Some(old) {
+                // Most refreshes find nothing new, and then nothing moves.
+                if old == page { return false }
+                if s.more_asked == key { return false }
+            }
+            if key == "liked" {
+                s.liked = Map.new<str, bool>()
+                for t in page.tracks { s.liked.insert(t.id.clone(), true) }
+            }
+            let _ = s.failed.remove(key)
+            s.pages.insert(key, move page)
+        }
+        .More { key, page } => {
+            if s.more_asked == key { s.more_asked = "" }
+            let .Some(next) = s.pages.lookup(key) else { return false }
+            for t in page.tracks { next.tracks.push(t.clone()) }
+            if whole_grid(key) && next.shelves.len() > 0 && page.shelves.len() > 0 { for x in page.shelves[0].cards { next.shelves[0].cards.push(x.clone()) } }
+            else { for x in page.shelves { next.shelves.push(x.clone()) } }
+            next.more = page.more.clone()
+            s.pages.insert(key, next)
+        }
+        .Queue { id, tracks } => {
+            let have = Set.new<str>()
+            for t in s.queue { let _ = have.insert(t.id.clone()) }
+            if s.queue.len() == 0 && tracks.len() > 0 { s.play_list(tracks, 0, id); return true }
+            for t in tracks { if have.insert(t.id.clone()) { s.queue.push(t.clone()) } }
+            s.save = true
+        }
+        .Lyrics { lyrics } => {
+            if lyrics.id != s.playing_id() { return false }
+            s.lyrics_state = if lyrics.lines.len() == 0 { "none" } else if lyrics.synced { "synced" } else { "plain" }
+            s.lyrics = move lyrics
+        }
+        .Played => { s.asks.push(.Open { key: "history", force: true }) }
+        .Failed { key, why } => {
+            if key.len() == 0 { s.say(why, mut c) } else { s.failed.insert(key, why) }
+        }
+        .SignedIn { yes } => { s.signed_in = yes; if !yes { s.say("Sign in with the Rust app first. Both share one login.", mut c) } }
+        .Stream { .. } => {}
+    }
+    true
+}

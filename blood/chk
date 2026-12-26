@@ -1,0 +1,3 @@
+#!/bin/sh
+# Type-checks the app, shortest useful report.
+cd "$(dirname "$0")/app" && ~/.blood/bin/blood check . 2>&1 | grep -vE 'blood/pkgs|variadic_from' | grep -E '^\[|^ *-->|^[0-9]+ \|' | cut -c1-330 | head -${1:-90}

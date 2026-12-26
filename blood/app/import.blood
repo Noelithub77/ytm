@@ -1,0 +1,89 @@
+/// First run: takes over from the Rust app. Its settings, queue and Speed dial order are read
+/// once from its data folder, which is never written.
+namespace ytm
+
+priv fn rust_file(name: str) -> str needs { Host } {
+    let b = Vec.filled<u8>(2 * 1024 * 1024, 0)
+    let n = Host.rust_file(name, mut b)
+    text_of(b, n)
+}
+
+/// A setting from the RON file: every one is `"name": "text"`, with Rust's escapes.
+fn ron_text(file: str, name: str) -> str {
+    let mark = "\"$name\": \""
+    let i = file.find(mark) ?? file.len()
+    if i == file.len() { return "" }
+    let from = i + mark.len()
+    let to = from
+    while to < file.len() && file.byte(to) != '"' { to += if file.byte(to) == '\\' { 2 } else { 1 } }
+    if to >= file.len() { return "" }
+    unescape(file[from..to])
+}
+
+priv fn unescape(s: view str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c != '\\' || i >= s.len() { out.push_byte(c); continue }
+        let e = s.byte(i)
+        i += 1
+        match e {
+            'n' => out.push_byte('\n')
+            't' => out.push_byte('\t')
+            'r' => out.push_byte('\r')
+            'u' => {
+                let end = s.find_from("}", i) ?? s.len()
+                if end == s.len() || i + 1 > end { continue }
+                let u: u32 = 0
+                for k in i + 1..end { let h = s.byte(k); u = u * 16 + (if h <= '9' { h - '0' } else { (h | 0x20) - 'a' + 10 }).to_u32() }
+                out.push_str(std.text.from_scalar(u))
+                i = end + 1
+            }
+            _ => out.push_byte(e)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn link(v: std.json.Value) -> Link { Link { name: str_at(v, "name"), id: str_at(v, "id") } }
+
+/// A song as the Rust app saves it.
+priv fn rust_track(v: std.json.Value) -> Track {
+    let t = Track { id: str_at(v, "id"), title: str_at(v, "title") }
+    each(v, "artists") { a => t.artists.push(link(a)) }
+    if at(v, "album") is .Some(a) { t.album = link(a) }
+    if at(v, "duration") is .Some(d) { t.secs = (d.as_u64() ?? 0).to_u32() }
+    each(v, "thumbs") { x => t.thumb = str_at(x, "url") }
+    t
+}
+
+/// The settings to start with, and the account's language and country for requests.
+fn import_prefs() -> Prefs needs { Host } {
+    let p = Prefs {}
+    let file = rust_file("app.ron")
+    let country = ron_text(file, "content_country")
+    let language = ron_text(file, "content_language")
+    if country.len() == 2 { p.country = country.clone() }
+    if country.len() == 2 && language.len() == 2 { let _ = Host.store_put("place", "$language $country") }
+    if file.len() == 0 { return p }
+    p.volume = (std.num.parse_f64(ron_text(file, "volume")) ?? 0.7).to_f32()
+    p.rail = ron_text(file, "sidebar_collapsed") == "1"
+    p.repeat = match ron_text(file, "repeat") { "all" => 1, "one" => 2, _ => 0 }
+    let order = std.json.Value.parse(ron_text(file, "speed_dial_order")) ?? .Null
+    if order.is_array() { for i in 0..order.len() { if order.at_view(i) is .Some(x) { if x.as_str() is .Some(id) { p.dial_order.push(id) } } } }
+    let session = std.json.Value.parse(ron_text(file, "session")) ?? .Null
+    each(session, "queue") { x => p.queue.push(rust_track(x)) }
+    if at(session, "index") is .Some(x) { p.at = x.as_u64() ?? 0 }
+    if at(session, "position_ms") is .Some(x) { p.pos = (x.as_f64() ?? 0.0) / 1000.0 }
+    p
+}
+
+test "a setting is read whole, with quotes and backslashes inside it" {
+    let file = "{\n    \"volume\": \"0.5\",\n    \"speed_dial_order\": \"[\\\"a\\\\\\\\b\\\",\\\"c\\\"]\",\n}"
+    assert ron_text(file, "volume") == "0.5"
+    assert ron_text(file, "speed_dial_order") == "[\"a\\\\b\",\"c\"]"
+    assert ron_text("\"name\": \"it\\'s \\u{d55c}\"", "name") == "it's 한"
+    assert ron_text(file, "missing") == ""
+}

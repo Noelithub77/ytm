@@ -1,0 +1,45 @@
+/// Asks for pages and prints their shapes, never their contents: `ytm.probe.main home liked`.
+namespace ytm
+
+priv fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(s) }
+
+pub fn ytm.probe.main() {
+    provide { std.sys.Host, std.tasks.PoolTasks, Host } {
+        let keys = std.os.args()
+        if Host.start() != 0 { std.sys.Stdio.eprintln("host did not start"); return }
+        let asks = std.sync.Channel.new<Ask>(0)
+        let news = std.sync.Channel.new<News>(0)
+        scope {
+            let worker = fork { work(asks, news, true) }
+            let t0 = std.sys.Clock.now()
+            for k in keys { let _ = asks.send(.Open { key: k.clone(), force: true }) }
+            Host.ask()
+            let left = keys.len()
+            while left > 0 {
+                let n = news.recv_timeout(4_000_000_000)
+                let ms = (std.sys.Clock.now() - t0) / 1_000_000
+                match move n {
+                    .Ok(.Page { key, page, live }) => {
+                        let cards: u64 = 0
+                        let songs: u64 = page.tracks.len()
+                        let pins: u64 = 0
+                        for s in page.shelves { cards += s.cards.len(); songs += s.tracks.len(); for c in s.cards { if c.pinned { pins += 1 } } }
+                        let full: u64 = 0
+                        for t in page.tracks { if t.secs > 0 && t.artists.len() > 0 && t.thumb.len() > 0 { full += 1 } }
+                        say("$ms ms  ${if key.starts_with("search") { "search" } else { key.clone() }} live=$live shelves=${page.shelves.len()} cards=$cards songs=$songs whole=$full pinned=$pins more=${page.more.len() > 0} title=${page.title.len() > 0}\n")
+                        
+                    }
+                    .Ok(.Stream { stream, .. }) => say("$ms ms  stream=${stream.url.len() > 0} ${stream.refused}\n")
+                    .Ok(.SignedIn { yes }) => say("$ms ms  signed in=$yes\n")
+                    .Ok(.Failed { key, why }) => { say("$ms ms  ${key_kind(key)} failed: $why\n")}
+                    .Ok(_) => {}
+                    .Err(_) => { left = 0 }
+                }
+            }
+            Host.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move news)
+    }
+}
