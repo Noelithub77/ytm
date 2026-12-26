@@ -69,6 +69,12 @@ uint64_t ytmh_rust_file(const uint8_t *name, size_t n, uint8_t *out, size_t cap)
     return got;
 }
 
+int32_t ytmh_readable(const uint8_t *path, size_t n) {
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%.*s", (int)n, path);
+    return access(p, R_OK) == 0;
+}
+
 uint64_t ytmh_cpu_us(void) {
     struct timespec t;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);

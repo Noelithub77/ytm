@@ -12,7 +12,7 @@ The same app as the Rust one beside it, written in [Blood](https://github.com/an
 | `cd app && blood test` | Runs the tests |
 | `./shoot DIR STEP...` | Runs it offscreen, silent and read-only, with `DIR` as its data folder |
 
-`./shoot DIR wait:300 go:liked wait:2000 shot:/tmp/a.png` takes a picture. `time:500` scrolls that many frames and prints what each took, the GPU's time included (`YTM_W=2560 YTM_H=1440` for the size). The other steps are in `app/ui/main.blood`. In a window, `YTM_TRACE=1` prints each frame of a scroll.
+`./shoot DIR wait:300 go:liked wait:2000 shot:/tmp/a.png` takes a picture. `time:500` scrolls that many frames and prints what each took, the GPU's time included (`YTM_W=2560 YTM_H=1440` for the size). `click:X,Y`, `drag:X,Y,TOX,TOY` with `up:X,Y`, `key:CODE,MODS` and `type:WORDS` act as the pointer and keyboard do. The other steps are in `app/ui/main.blood`. In a window, `YTM_TRACE=1` prints each frame of a scroll.
 
 ## Layout
 
@@ -32,6 +32,12 @@ The screen is 165 Hz and wired to the Intel GPU, so a frame has 6 ms.
 - What moves far or often moves once a frame in `main.blood` (`glides`, `slides`). The toolkit's own springs move 120 times a second whatever the screen does.
 - Desktop apps stay on the Intel GPU here: an open RTX blocks its detach before sleep. `noel-nvidia-run ytm-blood` uses the RTX.
 - Offscreen times leave out the screen's pace. Check a real window too, with `omabox frames` at `2560x1440@165,scale=1.25`.
+
+## Toolkit rules worth knowing
+
+- A node with `on_drag` never gets its click: send it from `.End` when nothing moved. The node must stay in the tree until then, or the drag ends unheard.
+- A layer over the whole window with `blocks_input` cuts off every key declared behind it, so a menu or sheet declares its own Escape, and only its outermost layer blocks.
+- Fonts have no fallback. `face_for` picks a face by script, and `font_file` the weights the system has.
 
 ## Setting up a machine
 

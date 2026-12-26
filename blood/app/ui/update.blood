@@ -2,6 +2,12 @@
 namespace ytm
 
 fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
+    act(mut s, move msg, mut c)
+    // What's drawn next goes by these rows.
+    if s.dirty { s.arrange() }
+}
+
+priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
     if !(msg is .Tick) && !(msg is .Wake) { s.dirty = true }
     match move msg {
         .Wake | .Nothing => {}
@@ -79,30 +85,54 @@ fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         }
         .LyricsFollow => { if s.lyrics.synced && !s.lyrics_glide.moving() { s.lyrics_home() } }
         .Along { shelf, to } => { s.sliding = shelf.clone(); s.along.insert(shelf, to) }
-        .Query { text } => { s.query = text }
+        .Query { text } => {
+            s.query = text
+            s.suggest_n += 1
+            s.suggest_at = 0
+            c.after(std.time.millis(110), .SuggestAsk { n: s.suggest_n })
+        }
+        .SuggestAsk { n } => { if n == s.suggest_n && s.page != "search:${s.query.trim()}" { s.asks.push(.Suggest { text: s.query.trim().clone() }) } }
+        .SuggestMove { by } => { let n = (s.words.len() + s.hits.len() + 1).to_i64(); if s.suggest { s.suggest_at = ((s.suggest_at.to_i64() + by + n) % n).to_u64() } }
+        .SuggestOff => { s.suggest = false; c.focus(ui.Id.none()) }
+        .Hit { at } => { if at < s.hits.len() { c.focus(ui.Id.none()); s.suggest = false; let card = s.hits[at].clone(); s.open_card(card) } }
+        .Forget { at } => { if at < s.words.len() { s.asks.push(.Forget { token: s.words[at].id.clone() }); drop_at(mut s.words, at) } }
+        .SearchFor { text } => { s.sheet = Sheet {}; s.query = text.clone(); s.suggest_n += 1; c.focus(ui.Id.none()); s.go("search:${text.trim()}") }
         .Search => {
+            if s.suggest && s.suggest_at > 0 {
+                let at = s.suggest_at - 1
+                c.send(if at < s.words.len() { .SearchFor { text: s.words[at].name.clone() } } else { .Hit { at: at - s.words.len() } })
+                return
+            }
+            s.suggest_n += 1
             let q = s.query.trim().clone()
             if q.len() > 0 { c.focus(ui.Id.none()); s.go("search:$q") }
         }
-        .FocusSearch => { s.now = false; c.focus(search_id()) }
+        .FocusSearch => { s.now = false; s.suggest_n += 1; s.asks.push(.Suggest { text: s.query.trim().clone() }); c.focus(search_id()) }
         .Escape => {
             c.focus(ui.Id.none())
             if s.drag is .Some(_) { s.drag = .None }
+            else if s.lift is .Some(_) { s.lift = .None; s.lifts += 1 }
+            else if s.sheet.kind.len() > 0 { s.sheet = Sheet {} }
+            else if s.suggest { s.suggest = false }
             else if s.menu is .Some(_) { s.menu = .None }
-            else { s.now = false }
+            else if s.now { s.now = false }
+            else { s.picked = [] }
         }
         .PlaySong { shelf, ix } => {
             let key = if shelf == -2 { "charts:${s.place()}" } else if shelf == -3 { "charts:ZZ" } else { s.page.clone() }
             let .Some(p) = s.pages.get_view(key) else { return }
+            // Picking songs, a click picks one more.
+            if shelf == -1 && s.picked.len() > 0 { s.pick(ix, false); return }
             let list: Vec<Track> = if shelf >= 0 { if shelf.to_u64() < p.shelves.len() { p.shelves[shelf.to_u64()].tracks.clone() } else { [] } } else { p.tracks.clone() }
             if ix >= list.len() { return }
             if list[ix].id == s.playing_id() { s.play_pause(); return }
             // A search result starts its own radio; a list plays on.
-            if key.starts_with("search") { s.play_list([list[ix].clone()], 0, key) } else { s.play_list(list, ix, key) }
+            if key.starts_with("search") { s.play_list([list[ix].clone()], 0, key); return }
+            if shelf == -1 && s.shown.on { for n in 0..s.shown.rows.len() { if s.shown.rows[n] == ix { let shown = s.listed(); s.play_list(shown, n, key); return } } }
+            s.play_list(list, ix, key)
         }
         .PlayAll { shuffle } => {
-            let .Some(p) = s.pages.get_view(s.page) else { return }
-            let list = p.tracks.clone()
+            let list = s.listed()
             if list.len() == 0 { return }
             s.shuffle = shuffle
             let ix = if shuffle { (s.turn * 7919) % list.len() } else { 0 }
@@ -140,13 +170,17 @@ fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .QueueJump { ix } => { if ix == s.at { s.play_pause() } else { s.at = ix; s.start() } }
         .QueueRemove { ix } => {
             if ix >= s.queue.len() || ix == s.at { return }
+            let u = Undo { queue: .Some(s.queue.clone()), at: s.at }
             drop_at(mut s.queue, ix)
             if ix < s.at { s.at -= 1 }
             s.save = true
+            s.say_undo("Removed from the queue", move u, mut c)
         }
         .QueueClear => {
             let now: Vec<Track> = if s.song() is .Some(t) { [t] } else { [] }
+            let u = Undo { queue: .Some(s.queue.clone()), at: s.at }
             s.queue = now; s.at = 0; s.queue_y = 0.0; s.unshuffled = []; s.save = true
+            s.say_undo("Queue cleared", move u, mut c)
         }
         .Set { what } => {
             match what {
@@ -163,8 +197,107 @@ fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             s.say("Disliked: YouTube will play less like it", mut c)
             if track.id == s.playing_id() { s.next(true) }
         }
-        .Lists => { if s.menu is .Some(m) { let next = Menu { lists: true, track: m.track.clone(), card: m.card.clone(), x: m.x, y: m.y, song: m.song, dial: m.dial }; s.menu = .Some(next) } }
-        .Put { list, name, track } => { s.menu = .None; s.asks.push(.Put { list, id: track.id.clone() }); s.say("Added to $name", mut c) }
+        .AddTo { tracks } => {
+            if tracks.len() == 0 { return }
+            if tracks.len() == 1 { s.asks.push(.Holding { id: tracks[0].id.clone() }) }
+            s.show_sheet(Sheet { kind: "add", tracks }, mut c)
+        }
+        .NewList { tracks } => s.show_sheet(Sheet { kind: "new", tracks }, mut c)
+        .PutIn { list, name, tracks, how } => { s.sheet = Sheet {}; s.put_in(list, name, tracks, how) }
+        .TickList { list, name } => {
+            let t = s.sheet.tracks.clone()
+            for i in 0..s.sheet.ticks.len() {
+                if s.sheet.ticks[i] != list { continue }
+                if t.len() != 1 { return }
+                drop_at(mut s.sheet.ticks, i)
+                s.asks.push(.Edit { list: list.clone(), actions: "[{\"action\":\"ACTION_REMOVE_VIDEO_BY_VIDEO_ID\",\"removedVideoId\":${q(t[0].id)}}]", what: "removal", again: true })
+                s.say("Removed from $name", mut c)
+                return
+            }
+            s.sheet.ticks.push(list.clone())
+            s.put_in(list, name, t, "")
+        }
+        .EditList => { if s.pages.get_view(s.page) is .Some(p) { let sheet = Sheet { kind: "edit", list: key_id(s.page), name: p.title.clone(), about: p.about.clone() }; s.show_sheet(move sheet, mut c) } }
+        .DeleteList => { if s.pages.get_view(s.page) is .Some(p) { let sheet = Sheet { kind: "delete", list: key_id(s.page), name: p.title.clone() }; s.show_sheet(move sheet, mut c) } }
+        .Keep { on } => {
+            let key = s.page.clone()
+            let .Some(p) = s.pages.lookup(key) else { return }
+            if key.starts_with("artist:") { p.subscribed = on; s.asks.push(.Subscribe { channel: p.channel.clone(), on, page: key.clone() }); s.say(if on { "Subscribed to ${p.title}" } else { "Unsubscribed from ${p.title}" }, mut c); s.put_page(key, p); return }
+            s.kept.insert(key.clone(), on)
+            s.asks.push(.Save { list: p.list.clone(), on, page: if key.starts_with("album:") { "library:albums" } else { "library:playlists" } })
+            s.say(if on { "Saved to your library" } else { "Removed from your library" }, mut c)
+        }
+        .TakeOut { row } => { s.menu = .None; s.take_out([row], mut c) }
+        .PageDo { what } => { s.menu = .None; let list = s.listed(); s.do_with(what, list, mut c) }
+        .PicksDo { what } => {
+            match what {
+                "none" => {}
+                "all" => { let n = s.listed().len(); let all: Vec<u64> = if s.shown.on { s.shown.rows.clone() } else { [i for i in 0..n] }; s.picked = if s.picked.len() == all.len() { [] } else { all }; return }
+                "remove" => { let rows = s.picked.clone(); s.take_out(rows, mut c) }
+                _ => { let list = s.picks(); s.do_with(what, list, mut c) }
+            }
+            s.picked = []
+        }
+        .Info { track } => { s.asks.push(.Credits { id: track.id.clone() }); s.show_sheet(Sheet { kind: "info", tracks: [track] }, mut c) }
+        .About { title, text } => s.show_sheet(Sheet { kind: "about", name: title, about: text }, mut c)
+        .Undo => s.take_back()
+        .Find { text } => { s.find = text; s.find_on = s.page.clone(); s.picked = []; s.glide = Glide {} }
+        .Sort { by } => {
+            s.menu = .None
+            s.sorts = [x.clone() for x in s.sorts if x.name != s.page]
+            if by.len() > 0 { s.sorts.push(Link { name: s.page.clone(), id: by }) }
+            s.picked = []
+            s.save = true
+        }
+        .Pick { ix, reach } => { s.menu = .None; s.pick(ix, reach) }
+        .Lift { place, row, x, y } => s.lift_row(place, row, x, y)
+        .LiftDrop => s.lift_drop(mut c)
+        .SideScroll { dy, t } => {
+            let most = max0(s.side_lists().len().to_f32() * 54.0 - s.side_room())
+            s.side_y = s.side_glide.scroll(between(s.side_y, 0.0, most), 0.0, most, dy, t.to_f64() / 1000000000.0)
+        }
+        .Edge { which, w, done } => {
+            s.sizing = !done
+            // The page keeps room for itself.
+            if which == "side" { if w < 140.0 { s.rail = true } else { s.rail = false; s.side_set = between(w, 200.0, 420.0) } }
+            else { s.queue_set = between(w, 280.0, between(s.w - s.side_w - 420.0, 280.0, 560.0)) }
+            s.save = true
+        }
+        .Sheet { kind } => { if s.sheet.kind == kind { s.sheet = Sheet {}; c.focus(ui.Id.none()) } else { s.show_sheet(Sheet { kind }, mut c) } }
+        .SheetClose => { s.sheet = Sheet {}; c.focus(ui.Id.none()) }
+        .SheetFind { text } => { s.sheet.find = text; s.sheet.at = 0 }
+        .SheetName { text } => { s.sheet.name = text }
+        .SheetAbout { text } => { s.sheet.about = text }
+        .SheetPrivacy { to } => { s.sheet.privacy = to }
+        .SheetMove { by } => {
+            let n = (if s.sheet.kind == "palette" { palette(s).len() } else { s.lists_to_add().len() }).to_i64()
+            let to = s.sheet.at.to_i64() + by
+            s.sheet.at = if n == 0 { 0 } else if to < 0 { 0 } else if to >= n { (n - 1).to_u64() } else { to.to_u64() }
+        }
+        .SheetRun { at } => {
+            let all = palette(s)
+            s.sheet = Sheet {}
+            c.focus(ui.Id.none())
+            if at < all.len() { c.send(all[at].msg.clone()) }
+        }
+        .SheetOk => {
+            let sh = s.sheet.clone()
+            match sh.kind {
+                "palette" => { c.send(.SheetRun { at: sh.at }); return }
+                "add" => { let lists = s.lists_to_add(); if sh.at < lists.len() { c.send(.TickList { list: lists[sh.at].id.clone(), name: lists[sh.at].title.clone() }) }; return }
+                "new" => { if sh.name.trim().len() == 0 { return }; s.asks.push(.Create { name: sh.name.trim().clone(), tracks: sh.tracks.clone() }) }
+                "edit" => {
+                    if sh.name.trim().len() == 0 { return }
+                    let see = if sh.privacy.len() > 0 { ",{\"action\":\"ACTION_SET_PLAYLIST_PRIVACY\",\"playlistPrivacy\":${q(sh.privacy)}}" } else { "" }
+                    s.asks.push(.Edit { list: sh.list.clone(), actions: "[{\"action\":\"ACTION_SET_PLAYLIST_NAME\",\"playlistName\":${q(sh.name.trim().clone())}},{\"action\":\"ACTION_SET_PLAYLIST_DESCRIPTION\",\"playlistDescription\":${q(sh.about)}}$see]", what: "changes", again: true })
+                }
+                "delete" => s.asks.push(.Delete { list: sh.list.clone(), name: sh.name.clone() })
+                "dupes" => s.put_in(sh.list, sh.name, sh.tracks, "add")
+                _ => {}
+            }
+            s.sheet = Sheet {}
+            c.focus(ui.Id.none())
+        }
         .Toggle_play => s.play_pause()
         .Next => s.next(true)
         .Prev => s.prev()
@@ -186,8 +319,8 @@ fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         }
         .Shuffle => s.set_shuffle(!s.shuffle)
         .Repeat => { s.repeat = match s.repeat { .Off => .All, .All => .One, .One => .Off }; s.save = true }
-        .Like { track } => { let on = !s.likes(track.id); s.set_like(track, on); s.menu = .None; s.say(if on { "Added to Liked songs" } else { "Removed from Liked songs" }, mut c) }
-        .LikePlaying => { if s.song() is .Some(t) { let on = !s.likes(t.id); s.set_like(t, on) } }
+        .Like { track } => { s.menu = .None; s.like(track, mut c) }
+        .LikePlaying => { if s.song() is .Some(t) { s.like(t, mut c) } }
         .PinPlaying => { if s.song() is .Some(t) { let on = !s.is_pinned(t.id); s.set_pin(true, t.id, on, mut c) } }
         .Now { open } => { if !open || s.queue.len() > 0 { s.now = open; s.lyrics_home() } }
         .QueueOpen => { s.queue_open = !s.queue_open; s.sliding = ""; s.save = true }
@@ -210,7 +343,7 @@ fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .Radio { track } => { s.menu = .None; s.play_list([track], 0, "") }
         .Pin { song, id, on } => { s.menu = .None; s.set_pin(song, id, on, mut c) }
         .Copy { text } => { s.menu = .None; s.copied = text; s.say("Link copied", mut c) }
-        .ToastOver { n } => { if n == s.toast_n { s.toast = "" } }
+        .ToastOver { n } => { if n == s.toast_n { s.toast = ""; s.settle() } }
         .Country => { s.at_home = !s.at_home; s.open("charts", false) }
         .Heard { news } => { let _ = s.hear(move news, mut c) }
         .Quit => c.quit()
@@ -218,9 +351,36 @@ fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
     }
 }
 
+/// Likes a song, or takes its like away. One whose like is on its way out just keeps it.
+fn State.like(mut s: State, t: Track, mut c: ui.Cmds<Msg>) {
+    if s.likes(t.id) { s.unlike([t.clone()], mut c); return }
+    if s.undo is .Some(u) { if u.likes.contains(t.id) { s.take_back(); return } }
+    s.set_like(t, true)
+    s.say("Added to Liked songs", mut c)
+}
+
+/// What a menu or the selection does with many songs at once.
+fn State.do_with(mut s: State, what: str, tracks: Vec<Track>, mut c: ui.Cmds<Msg>) {
+    if tracks.len() == 0 { return }
+    match what {
+        "play" => s.play_list(tracks.clone(), 0, "")
+        "add" => c.send(.AddTo { tracks: tracks.clone() })
+        "radio" => s.play_list([tracks[(s.turn * 7919) % tracks.len()].clone()], 0, "")
+        "like" => { for t in tracks { if !s.likes(t.id) { s.set_like(t, true) } }; s.say("Added to Liked songs", mut c) }
+        _ => {
+            if s.queue.len() == 0 { s.play_list(tracks.clone(), 0, ""); return }
+            let to = if what == "next" { s.at + 1 } else { s.queue.len() }
+            for i in 0..tracks.len() { put_at(mut s.queue, to + i, tracks[i].clone()) }
+            s.save = true
+            s.say(if what == "next" { "Playing next" } else { "Added to the queue" }, mut c)
+        }
+    }
+}
+
 fn State.step_back(mut s: State) {
     let n = s.back.len()
     if n == 0 { return }
+    s.picked = []
     let key = s.back[n - 1].clone()
     drop_at(mut s.back, s.back.len() - 1)
     s.forward.push(s.page.clone())
@@ -251,6 +411,8 @@ fn State.set_shuffle(mut s: State, on: bool) {
 fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
     match move n {
         .Page { key, page, live: _ } => {
+            // A change here that can still be taken back: YouTube hasn't heard of it.
+            if s.undo is .Some(u) { if u.key == key { return false } }
             if s.pages.get_view(key) is .Some(old) {
                 // Most refreshes find nothing new, and then nothing moves.
                 if old == page { return false }
@@ -261,7 +423,8 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
                 for t in page.tracks { s.liked.insert(t.id.clone(), true) }
             }
             let _ = s.failed.remove(key)
-            s.pages.insert(key, move page)
+            if key == s.page { s.picked = []; if s.lift is .Some(l) { if l.place == "page" { s.lift = .None } } }
+            s.put_page(key, move page)
         }
         .More { key, page } => {
             if s.more_asked == key { s.more_asked = "" }
@@ -270,7 +433,7 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             if whole_grid(key) && next.shelves.len() > 0 && page.shelves.len() > 0 { for x in page.shelves[0].cards { next.shelves[0].cards.push(x.clone()) } }
             else { for x in page.shelves { next.shelves.push(x.clone()) } }
             next.more = page.more.clone()
-            s.pages.insert(key, next)
+            s.put_page(key, next)
         }
         .Queue { id, tracks } => {
             let have = Set.new<str>()
@@ -289,6 +452,27 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             if key.len() == 0 { s.say(why, mut c) } else { s.failed.insert(key, why) }
         }
         .SignedIn { yes } => { s.signed_in = yes; if !yes { s.say("Sign in with the Rust app first. Both share one login.", mut c) } }
+        .Suggest { text, words, hits } => {
+            if text != s.query.trim() { return false }
+            s.words = [words[i].clone() for i in 0..min_u(words.len(), 6)]
+            s.hits = [hits[i].clone() for i in 0..min_u(hits.len(), 4)]
+            s.suggest = s.page != "search:$text" || text.len() == 0
+            s.suggest_at = 0
+        }
+        .List { did, id, name, tracks } => {
+            match did {
+                "put" => s.say("Added to $name", mut c)
+                "made" => s.say("Made $name", mut c)
+                "gone" => { s.say("Deleted $name", mut c); if s.page == "playlist:$id" { s.go("library:playlists") } }
+                _ => s.show_sheet(Sheet { kind: "dupes", list: id, name, tracks }, mut c)
+            }
+        }
+        .Holding { id, lists, known } => {
+            if !known || s.sheet.kind != "add" || s.sheet.tracks.len() != 1 || s.sheet.tracks[0].id != id { return false }
+            for l in lists { if !s.sheet.ticks.contains(l) { s.sheet.ticks.push(l.clone()) } }
+        }
+        .Credits { id, rows, ok: _ } => { if s.sheet.kind != "info" || s.sheet.tracks.len() == 0 || s.sheet.tracks[0].id != id { return false }; s.sheet.rows = rows; s.sheet.ready = true }
+        .Account { name, photo } => { s.account = Link { name, id: photo } }
         .Stream { .. } => {}
     }
     true

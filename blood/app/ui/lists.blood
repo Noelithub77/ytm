@@ -1,0 +1,309 @@
+/// Lists of songs: finding, sorting, picking and dragging, and taking a change back.
+namespace ytm
+
+/// Songs held by the pointer: from which list and row, and what they'd be dropped on:
+/// "queue" or "page" before row `gap`, "list:ID" for a playlist in the sidebar, or nothing.
+struct Lift { place: str = "", rows: Vec<u64> = [], tracks: Vec<Track> = [], x: f32 = 0.0, y: f32 = 0.0, over: str = "", gap: u64 = 0 }
+
+/// What a toast's Undo puts back. YouTube is told (`held`) only once the toast is gone.
+struct Undo { queue: Option<Vec<Track>> = .None, at: u64 = 0, key: str = "", page: Page = Page {}, likes: Vec<str> = [], held: Vec<Ask> = [] }
+
+/// What's looked for and how it's sorted, and the rows that leaves, in order.
+struct Arranged { on: bool = false, key: str = "", rows: Vec<u64> = [] }
+
+const SORTS: [(str, str); 6] = [("", "Default"), ("title", "Title"), ("artist", "Artist"), ("album", "Album"), ("time", "Duration"), ("back", "Reversed")]
+
+fn sort_name(page: str, sort: str) -> str {
+    if sort == "" { return if page == "history" { "Recently played" } else if page == "liked" { "Recently liked" } else { "Custom order" } }
+    if sort == "back" && (page == "history" || page == "liked") { return "Oldest first" }
+    for i in 0..SORTS.len() { if SORTS[i].0 == sort { return SORTS[i].1.clone() } }
+    ""
+}
+
+/// Lists worth looking through: not albums, whose order is the album's.
+fn findable(page: str) -> bool { page == "liked" || page == "history" || page == "downloads" || page.starts_with("playlist:") }
+
+fn State.sort_of(s: State, page: str) -> str { for x in s.sorts { if x.name == page { return x.id.clone() } }; "" }
+
+fn found(t: Track, words: Vec<str>) -> bool {
+    let all = std.text.lower("${t.title} ${t.artist_line()} ${t.album.name}")
+    for w in words { if !all.contains(w) { return false } }
+    true
+}
+
+/// The rows of `tracks` to show, in order.
+fn arrange(tracks: Vec<Track>, find: str, sort: str) -> Vec<u64> {
+    let words: Vec<str> = [std.text.lower(w.trim()) for w in find.split(" ") if w.trim().len() > 0]
+    let rows: Vec<u64> = [i for i in 0..tracks.len() if found(tracks[i], words)]
+    if sort == "back" { rows.reverse(); return rows }
+    if sort == "" { return rows }
+    let keyed: Vec<(str, u64)> = []
+    for i in rows {
+        let t = tracks[i]
+        let title = std.text.lower(t.title)
+        // Songs without an artist, album or length go last.
+        let last: str = "\u{10ffff}"
+        let k = match sort {
+            "artist" => if t.artists.len() > 0 { "${std.text.lower(t.artists[0].name)}\x01$title" } else { last }
+            "album" => if t.album.name.len() > 0 { "${std.text.lower(t.album.name)}\x01$title" } else { last }
+            "time" => if t.secs > 0 { "${1000000 + t.secs}" } else { last }
+            _ => title
+        }
+        keyed.push((k, i))
+    }
+    keyed.sort()
+    [k.1 for k in keyed]
+}
+
+priv fn test_song(title: str, artist: str, secs: u32) -> Track { Track { id: title.clone(), title: title.clone(), artists: if artist.len() > 0 { [Link { name: artist.clone() }] } else { [] }, secs } }
+
+test "a list is narrowed by every word, and songs without what it's sorted by go last" {
+    let all: Vec<Track> = [test_song("Blue", "Zed", 0), test_song("apple blue", "Adele", 300), test_song("Cat", "", 90)]
+    assert arrange(all, "BLUE a", "") == [1]
+    assert arrange(all, "", "artist") == [1, 0, 2]
+    assert arrange(all, "", "time") == [2, 1, 0]
+    assert arrange(all, "", "back") == [2, 1, 0]
+    assert arrange(all, "dog", "title").len() == 0
+}
+
+/// Keeps the rows on screen in step with the page, what's looked for and the sort.
+fn State.arrange(mut s: State) {
+    let find = if s.find_on == s.page { s.find.trim().clone() } else { "" }
+    let sort = s.sort_of(s.page)
+    let on = findable(s.page) && (find.len() > 0 || sort.len() > 0)
+    if !on { if s.shown.on { s.shown = Arranged {} }; return }
+    let key = "${s.page}\x01$find\x01$sort\x01${s.edits}"
+    if s.shown.on && s.shown.key == key { return }
+    if s.pages.get_view(s.page) is .Some(p) { let rows = arrange(p.tracks, find, sort); s.shown = Arranged { on: true, key, rows } } else { s.shown = Arranged {} }
+}
+
+/// Replaces a page, and forgets the rows worked out from the old one.
+fn State.put_page(mut s: State, key: str, move p: Page) { s.edits += 1; s.pages.insert(key.clone(), move p) }
+
+/// The songs of the page, in the order shown.
+fn State.listed(s: State) -> Vec<Track> {
+    let .Some(p) = s.pages.get_view(s.page) else { return [] }
+    if s.shown.on { [p.tracks[i].clone() for i in s.shown.rows] } else { p.tracks.clone() }
+}
+
+/// Whether the page's songs can be dragged into another order, which YouTube keeps.
+fn State.orderable(s: State) -> bool {
+    if s.shown.on || !s.page.starts_with("playlist:") { return false }
+    if s.pages.get_view(s.page) is .Some(p) { p.owned && p.tracks.len() > 1 && p.tracks[0].set_id.len() > 0 } else { false }
+}
+
+fn State.owned(s: State) -> bool { if s.pages.get_view(s.page) is .Some(p) { p.owned } else { false } }
+
+// ---- Picking
+
+fn State.pick(mut s: State, ix: u64, reach: bool) {
+    let rows: Vec<u64> = if s.shown.on { s.shown.rows.clone() } else { [i for i in 0..s.listed().len()] }
+    if reach && s.picked.len() > 0 {
+        let a: u64 = 0
+        let b: u64 = 0
+        for n in 0..rows.len() { if rows[n] == s.picked[s.picked.len() - 1] { a = n }; if rows[n] == ix { b = n } }
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) }
+        for n in lo..hi + 1 { if !s.picked.contains(rows[n]) { s.picked.push(rows[n]) } }
+        return
+    }
+    for i in 0..s.picked.len() { if s.picked[i] == ix { drop_at(mut s.picked, i); return } }
+    s.picked.push(ix)
+}
+
+/// The songs picked, in the order of the page.
+fn State.picks(s: State) -> Vec<Track> {
+    let .Some(p) = s.pages.get_view(s.page) else { return [] }
+    let rows = s.picked.clone()
+    rows.sort()
+    [p.tracks[i].clone() for i in rows if i < p.tracks.len()]
+}
+
+// ---- Dragging
+
+/// Where the sidebar's playlists start, and the ones listed there.
+fn lists_top(open: f32) -> f32 { NAV_TOP + nav_y(5, open) + 42.0 + 32.0 }
+fn State.side_lists(s: State) -> Vec<Card> {
+    let .Some(p) = s.pages.get_view("library:playlists") else { return [] }
+    if p.shelves.len() == 0 { return [] }
+    [c.clone() for c in p.shelves[0].cards if c.id != "LM" && c.id != "VLLM" && c.kind is .Playlist]
+}
+fn own_list(id: str) -> bool { id.starts_with("PL") }
+
+/// Where the page's songs start, in the page.
+fn State.songs_top(s: State) -> f32 {
+    for r in page_rows(s, sizes(s.room(), s.room())) { if r.kind is .Song { .. } { return r.y } }
+    0.0
+}
+
+priv fn row_at(y: f32, h: f32, n: u64) -> u64 { min_u((max0(y) / h + 0.5).to_u64(), n) }
+
+/// What the songs held are over now.
+fn State.aim(mut s: State) {
+    if s.lift is .Some(l0) {
+        let l = l0.clone()
+        l.over = ""
+        if l.y < s.h - BAR_H && l.y > TOP_H * 0.5 {
+            if s.queue_open && l.x > s.w - s.queue_w { l.over = "queue"; l.gap = row_at(l.y - QUEUE_TOP + s.queue_y, QUEUE_ROW, s.queue.len()) }
+            else if l.x < s.side_w {
+                let y = l.y - lists_top(if s.rail { 0.0 } else { 1.0 }) + s.side_y
+                let lists = s.side_lists()
+                if y >= 0.0 && (y / 54.0).to_u64() < lists.len() { let id = lists[(y / 54.0).to_u64()].id.clone(); if own_list(id) { l.over = "list:$id" } }
+            }
+            else if l.place == "page" && l.rows.len() == 1 && s.orderable() { l.over = "page"; l.gap = row_at(l.y - TOP_H + (s.scroll.get(s.page) ?? 0.0) - s.songs_top(), SONG_H, s.listed().len()) }
+        }
+        s.lift = .Some(l)
+    }
+}
+
+/// Picks up a row, with the others picked when it's one of them.
+fn State.lift_row(mut s: State, place: str, row: u64, x: f32, y: f32) {
+    if s.lift is .Some(l0) { let l = l0.clone(); l.x = x; l.y = y; s.lift = .Some(l); s.aim(); return }
+    let l = Lift { place: place.clone(), rows: [row], x, y }
+    if place == "queue" { if row < s.queue.len() { l.tracks.push(s.queue[row].clone()) } }
+    else if s.picked.len() > 1 && s.picked.contains(row) { l.rows = s.picked.clone(); l.tracks = s.picks() }
+    else if s.pages.get_view(s.page) is .Some(p) { if row < p.tracks.len() { l.tracks.push(p.tracks[row].clone()) } }
+    if l.tracks.len() == 0 { return }
+    s.lift = .Some(l)
+    s.aim()
+}
+
+/// Moves item `from` of a list to just before `gap`.
+fn shift<T: std.Clone>(mut v: Vec<T>, from: u64, gap: u64) {
+    if from >= v.len() || gap == from || gap == from + 1 { return }
+    let x = v[from].clone()
+    drop_at(mut v, from)
+    put_at(mut v, if gap > from { gap - 1 } else { gap }, x)
+}
+
+test "a dragged row lands before the row it's dropped on" {
+    let v: Vec<u64> = [0, 1, 2, 3]
+    shift(mut v, 0, 3)
+    assert v == [1, 2, 0, 3]
+    shift(mut v, 3, 0)
+    assert v == [3, 1, 2, 0]
+    shift(mut v, 1, 2)
+    assert v == [3, 1, 2, 0]
+}
+
+fn State.lift_drop(mut s: State, mut c: ui.Cmds<Msg>) {
+    let .Some(held) = s.lift else { return }
+    let l = held.clone()
+    s.lift = .None
+    s.lifts += 1
+    if l.over == "queue" {
+        s.save = true
+        if l.place == "queue" {
+            let from = l.rows[0]
+            let was = s.at
+            shift(mut s.queue, from, l.gap)
+            let to = if l.gap > from { l.gap - 1 } else { l.gap }
+            // The playing song stays the playing one, wherever it is now.
+            if was == from { s.at = to } else if from < was && to >= was { s.at -= 1 } else if from > was && to <= was { s.at += 1 }
+            return
+        }
+        if s.queue.len() == 0 { s.play_list(l.tracks, 0, ""); return }
+        for i in 0..l.tracks.len() { put_at(mut s.queue, l.gap + i, l.tracks[i].clone()) }
+        if l.gap <= s.at { s.at += l.tracks.len() }
+        s.picked = []
+        s.say("Added to the queue", mut c)
+        return
+    }
+    if l.over.starts_with("list:") {
+        let id = key_id(l.over)
+        s.put_in(id, s.list_name(id), l.tracks, "")
+        s.picked = []
+        return
+    }
+    if l.over == "page" {
+        let from = l.rows[0]
+        if l.gap == from || l.gap == from + 1 { return }
+        let key = s.page.clone()
+        if move s.pages.lookup(key) is .Some(p) {
+            let next = if l.gap < p.tracks.len() { ",\"movedSetVideoIdSuccessor\":${q(p.tracks[l.gap].set_id)}" } else { "" }
+            let actions = "[{\"action\":\"ACTION_MOVE_VIDEO_BEFORE\",\"setVideoId\":${q(p.tracks[from].set_id)}$next}]"
+            shift(mut p.tracks, from, l.gap)
+            s.put_page(key, p)
+            s.picked = []
+            s.asks.push(.Edit { list: key_id(key), actions, what: "new order", again: false })
+        }
+    }
+}
+
+fn State.list_name(s: State, id: str) -> str { for c in s.side_lists() { if c.id == id { return c.title.clone() } }; "the playlist" }
+
+fn State.put_in(mut s: State, list: str, name: str, tracks: Vec<Track>, how: str) { s.asks.push(.Put { list: list.clone(), name: name.clone(), tracks: tracks.clone(), how: how.clone() }) }
+
+// ---- Undo
+
+fn State.say_undo(mut s: State, text: str, move u: Undo, mut c: ui.Cmds<Msg>) {
+    s.settle()
+    s.undo = .Some(move u)
+    s.toast = text.clone()
+    s.toast_n += 1
+    c.after(std.time.millis(5000), .ToastOver { n: s.toast_n })
+}
+
+/// Too late to take it back: YouTube hears of it now.
+fn State.settle(mut s: State) {
+    if s.undo is .Some(u) { for a in u.held { s.asks.push(a.clone()) } }
+    s.undo = .None
+}
+
+fn State.take_back(mut s: State) {
+    let .Some(kept) = s.undo else { return }
+    let u = kept.clone()
+    s.undo = .None
+    s.toast = ""
+    if u.queue is .Some(was) {
+        // The song playing now keeps playing.
+        let id = s.playing_id()
+        s.queue = was.clone()
+        s.at = u.at
+        for i in 0..s.queue.len() { if s.queue[i].id == id { s.at = i; if i == u.at { break } } }
+        s.save = true
+    }
+    if u.key.len() > 0 { s.put_page(u.key, u.page.clone()) }
+    for id in u.likes { s.liked.insert(id.clone(), true) }
+}
+
+/// Takes songs out of the playlist on screen.
+fn State.take_out(mut s: State, rows: Vec<u64>, mut c: ui.Cmds<Msg>) {
+    let key = s.page.clone()
+    let .Some(p) = s.pages.lookup(key) else { return }
+    if !p.owned { return }
+    let was = p.clone()
+    let actions = joined([if p.tracks[i].set_id.len() > 0 { "{\"action\":\"ACTION_REMOVE_VIDEO\",\"removedVideoId\":${q(p.tracks[i].id)},\"setVideoId\":${q(p.tracks[i].set_id)}}" } else { "{\"action\":\"ACTION_REMOVE_VIDEO_BY_VIDEO_ID\",\"removedVideoId\":${q(p.tracks[i].id)}}" } for i in rows if i < p.tracks.len()])
+    p.tracks = [p.tracks[i].clone() for i in 0..p.tracks.len() if !rows.contains(i)]
+    s.put_page(key, p)
+    s.picked = []
+    s.say_undo("Removed from the playlist", Undo { key: key.clone(), page: was, held: [.Edit { list: key_id(key), actions: "[$actions]", what: "removal", again: true }] }, mut c)
+}
+
+/// Takes likes away, with an Undo.
+fn State.unlike(mut s: State, tracks: Vec<Track>, mut c: ui.Cmds<Msg>) {
+    let ids: Vec<str> = [t.id.clone() for t in tracks if s.likes(t.id)]
+    if ids.len() == 0 { return }
+    let u = Undo { likes: ids.clone(), held: [.Like { id: id.clone(), on: false } for id in ids] }
+    for id in ids { s.liked.insert(id.clone(), false) }
+    if move s.pages.lookup("liked") is .Some(p) {
+        u.key = "liked"
+        u.page = p.clone()
+        p.tracks = [t.clone() for t in p.tracks if !ids.contains(t.id)]
+        s.put_page("liked", p)
+    }
+    s.say_undo(if ids.len() == 1 { "Removed from Liked songs" } else { "Removed ${ids.len()} songs from Liked songs" }, move u, mut c)
+}
+
+/// How fast a drag near an edge of its list pulls the list along, in points a second.
+fn State.lift_pull(s: State) -> f32 {
+    let .Some(l) = s.lift else { return 0.0 }
+    let (top, end) = if l.over == "queue" { (QUEUE_TOP, s.h - BAR_H) } else if l.over == "page" { (TOP_H, s.h - BAR_H) } else { return 0.0 }
+    if l.y < top + 50.0 { -between((top + 50.0 - l.y) * 14.0, 0.0, 900.0) } else if l.y > end - 50.0 { between((l.y - end + 50.0) * 14.0, 0.0, 900.0) } else { 0.0 }
+}
+
+fn State.pull(mut s: State, by: f32) {
+    let .Some(l) = s.lift else { return }
+    if l.over == "queue" { s.queue_y = between(s.queue_y + by, 0.0, max0(s.queue.len().to_f32() * QUEUE_ROW + 16.0 - (s.h - BAR_H - QUEUE_TOP))) }
+    else { let most = max0(total_h(page_rows(s, sizes(s.room(), s.room()))) - s.tall()); s.scroll.insert(s.page.clone(), between((s.scroll.get(s.page) ?? 0.0) + by, 0.0, most)) }
+    s.aim()
+}

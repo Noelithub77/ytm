@@ -52,6 +52,11 @@ pub struct Page {
     shelves: Vec<Shelf> = []
     tracks: Vec<Track> = []
     more: str = ""
+    /// The account's own playlist, which it can edit.
+    owned: bool = false
+    /// An artist's channel, and whether the account follows it.
+    channel: str = ""
+    subscribed: bool = false
 }
 
 fn Track.artist_line(t: Track) -> str {
@@ -73,4 +78,10 @@ fn clock(secs: u64) -> str {
         return "${m / 60}:$mpad$mm:$pad$s"
     }
     "$m:$pad$s"
+}
+
+fn joined(parts: Vec<str>) -> str {
+    let out: str = ""
+    for p in parts { if out.len() > 0 { out.push(",") }; out.push(p) }
+    out
 }

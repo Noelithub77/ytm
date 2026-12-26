@@ -50,7 +50,11 @@ fn wanted(s: State) -> Vec<(str, u32)> {
     }
     if s.at + 1 < s.queue.len() { out.push((large(s.queue[s.at + 1].thumb), 800)) }
     if s.pages.get_view(s.page) is .Some(p) { on_page(s, p, small, mut out) } else { on_page(s, Page {}, small, mut out) }
-    if s.pages.get_view("library:playlists") is .Some(p) { if p.shelves.len() > 0 { for i in 0..min_u(p.shelves[0].cards.len(), 14) { out.push((p.shelves[0].cards[i].thumb.clone(), px(s, 36.0))) } } }
+    if s.pages.get_view("library:playlists") is .Some(p) { if p.shelves.len() > 0 { let from = (max0(s.side_y - s.side_glide.left) / 54.0).to_u64(); let lists = s.side_lists(); for i in from..min_u(lists.len(), from + 20) { out.push((lists[i].thumb.clone(), small)) } } }
+    for c in s.hits { if s.suggest { out.push((c.thumb.clone(), small)) } }
+    if s.sheet.kind == "add" { for c in s.lists_to_add() { out.push((c.thumb.clone(), small)) } }
+    if s.sheet.tracks.len() > 0 { out.push((s.sheet.tracks[0].thumb.clone(), px(s, 72.0))) }
+    if s.account.id.len() > 0 { out.push((s.account.id.clone(), small)) }
     if s.queue_open {
         let from = (max0(s.queue_y - s.queue_glide.left) / QUEUE_ROW).to_u64()
         for i in from.saturating_sub(6)..min_u(from + (s.h / QUEUE_ROW).to_u64() + 8, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
@@ -79,7 +83,7 @@ priv fn on_page(s: State, page: Page, small: u32, mut out: Vec<(str, u32)>) {
                 let from = s.along.get("${s.page}/$shelf") ?? 0
                 for c in 0..z.columns { let n = from + c * 4 + row; if n < page.shelves[shelf].tracks.len() { out.push((page.shelves[shelf].tracks[n].thumb.clone(), small)) } }
             }
-            .Song { ix } => out.push((page.tracks[ix].thumb.clone(), small))
+            .Song { ix, .. } => out.push((page.tracks[ix].thumb.clone(), small))
             .Chart { ix, both, world } => {
                 for k in ["charts:${s.place()}", "charts:ZZ"] {
                     if !both && (k == "charts:ZZ") != world { continue }
@@ -151,7 +155,8 @@ priv fn Loop.arrivals(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>)
 /// Moves what is scrolling on by one frame. Frames start a little early or late but are shown
 /// evenly, so motion follows their average length and makes up the difference slowly.
 priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
-    if !s.glide.moving() && !s.queue_glide.moving() && !s.lyrics_glide.moving() { l.at = 0; return }
+    let pull = s.lift_pull()
+    if !s.glide.moving() && !s.queue_glide.moving() && !s.lyrics_glide.moving() && !s.side_glide.moving() && pull == 0.0 { l.at = 0; return }
     let now = std.sys.Clock.now()
     let took = if l.at == 0 { l.pace } else { between((now - l.at).to_f32() / 1000000000.0, 0.001, 0.05) }
     l.at = now
@@ -164,6 +169,8 @@ priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) n
     if next != to { s.scroll.insert(s.page.clone(), next) }
     s.queue_y = s.queue_glide.step(s.queue_y, 0.0, dt)
     s.lyrics_y = s.lyrics_glide.step(s.lyrics_y, -20000.0, dt)
+    s.side_y = s.side_glide.step(s.side_y, 0.0, dt)
+    if pull != 0.0 { s.pull(pull * dt) }
     // The pictures coming into view.
     l.glided += 1
     if l.glided % 8 == 0 { s.dirty = true }
@@ -172,12 +179,13 @@ priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) n
 
 /// Opens and closes the sidebar, the queue and Now Playing.
 priv fn Loop.slides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
-    let goals = [(if s.rail { RAIL_W } else { SIDE_W }), (if s.queue_open { QUEUE_W } else { 0.0 }), (if s.now { 1.0 } else { 0.0 })]
+    let goals = [s.side_goal(), (if s.queue_open { s.queue_set } else { 0.0 }), (if s.now { 1.0 } else { 0.0 })]
     let now = std.sys.Clock.now()
     let moving = false
     for i in 0..3 {
         if s.side_w < 0.0 { l.tracks.push(ui.motion.Track.rest(goals[i])) }
         let t = l.tracks[i]
+        if s.sizing && t.target() != goals[i] { l.tracks[i] = ui.motion.Track.rest(goals[i]); moving = true; continue }
         if t.target() != goals[i] {
             let k = if i == 2 { motion.REFLOW } else { motion.GLIDE }
             t.retarget(goals[i], .Spring(if goals[i] > t.target() { k.enter } else { k.exit }), now)
@@ -364,13 +372,21 @@ fn load_state() -> State needs { Host } {
     for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }
     if s.pages.get_view("liked") is .Some(p) { for t in p.tracks { s.liked.insert(t.id.clone(), true) } }
     for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: false }) }
+    s.account = std.json.decode<Link>(stored("account")) ?? Link {}
+    s.asks.push(.Account)
     s.asks.push(.Open { key: "charts:${s.country}", force: false })
     s.asks.push(.Open { key: "charts:ZZ", force: false })
     if s.song() is .Some(t) { s.lyrics = Lyrics { id: t.id.clone() }; s.lyrics_state = "loading"; s.asks.push(.Lyrics { track: t }) }
     s
 }
 
-fn fonts(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Env } {
+/// The first weight there is: which ones the system's fonts come in changes with their updates.
+priv fn font_file(name: str, weights: [str]) -> str needs { Host } {
+    for w in weights { for end in ["ttf", "ttc"] { let path = "/usr/share/fonts/$name-$w.$end"; if Host.readable(path) == 1 { return path } } }
+    ""
+}
+
+fn fonts(mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost, std.sys.Env } {
     let dir = std.os.env("YTM_FONTS") ?? "${std.os.env("HOME") ?? ""}/.local/lib/ytm-blood/fonts"
     let set = ui.app.FontSet.new()
     set.add(REGULAR, "$dir/Inter-Regular.ttf")
@@ -380,15 +396,16 @@ fn fonts(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Env } {
     set.add(ICONS, "$dir/icons.ttf")
     set.add(ui.FACE_REGULAR, "$dir/Inter-Regular.ttf")
     for i in 0..SCRIPTS.len() {
-        let (_, _, regular, bold) = SCRIPTS[i]
-        set.add(SCRIPT_FACE + i.to_u8() * 2, "/usr/share/fonts/$regular")
-        set.add(SCRIPT_FACE + i.to_u8() * 2 + 1, "/usr/share/fonts/$bold")
+        let (_, _, name) = SCRIPTS[i]
+        set.add(SCRIPT_FACE + i.to_u8() * 2, font_file(name, ["Regular", "Medium"]))
+        set.add(SCRIPT_FACE + i.to_u8() * 2 + 1, font_file(name, ["SemiBold", "Bold", "Medium", "Regular"]))
     }
     r.set_fonts(move set)
 }
 
 /// Runs offscreen, for looking at and timing the app without a window: `ytm --script STEP...`,
-/// where a step is `wait:MS`, `shot:FILE.png`, `go:PAGE`, `scroll:POINTS`, `size:WxH`,
+/// where a step is `wait:MS`, `shot:FILE.png`, `go:PAGE`, `scroll:POINTS`, `click:X,Y` (`rclick`,
+/// `ctrl`), `drag:X,Y,TOX,TOY` (held until `up:X,Y`), `key:CODE,MODS`, `type:WORDS`,
 /// `time:FRAMES` (scrolls that many and prints how long each took), or a command's name.
 priv fn Loop.act(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, script: Vec<str>, fd: i32) needs { Host, ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
     for step in script[1..script.len()] {
@@ -407,6 +424,28 @@ priv fn Loop.act(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, asks
             "queue" => { let _ = r.send(mut s, .Main, .QueueOpen, update) }
             "rail" => { let _ = r.send(mut s, .Main, .Rail, update) }
             "search" => { let _ = r.send(mut s, .Main, .Query { text: arg }, update); let _ = r.send(mut s, .Main, .Search, update) }
+            "click" | "rclick" | "ctrl" | "move" | "down" | "up" | "drag" | "key" | "type" => {
+                let p = [std.num.parse_i64(x) ?? 0 for x in arg.split(",")]
+                r.with_window(.Main) { mut w =>
+                    while p.len() < 4 { p.push(0) }
+                    let q16: Vec<i32> = [(n * 16).to_i32() for n in p]
+                    let (mv, dn, up): (u32, u32, u32) = (3, 4, 5)
+                    let bits: u32 = match key_kind(step) { "rclick" => 65536, "ctrl" => 1, _ => 0 }
+                    match key_kind(step) {
+                        "key" => { let _ = w.post_event(7, p[1].to_u32(), p[0].to_i32(), 0) }
+                        "type" => { for i in 0..arg.len() { let _ = w.post_event(8, 0, 0, arg.byte(i).to_i32()) } }
+                        "move" => { let _ = w.post_event(mv, 0, q16[0], q16[1]) }
+                        "down" => { let _ = w.post_event(mv, 0, q16[0], q16[1]); let _ = w.post_event(dn, 0, q16[0], q16[1]) }
+                        "up" => { let _ = w.post_event(up, 0, q16[0], q16[1]) }
+                        "drag" => {
+                            let _ = w.post_event(mv, 0, q16[0], q16[1]); let _ = w.post_event(dn, 0, q16[0], q16[1])
+                            for k: i32 in 1..11 { let _ = w.post_event(mv, 0, q16[0] + (q16[2] - q16[0]) * k / 10, q16[1] + (q16[3] - q16[1]) * k / 10) }
+                        }
+                        _ => { let _ = w.post_event(mv, 0, q16[0], q16[1]); let _ = w.post_event(dn, bits, q16[0], q16[1]); let _ = w.post_event(up, bits, q16[0], q16[1]) }
+                    }
+                }
+                until += 60_000_000
+            }
             "menu" => { if s.song() is .Some(t) { let _ = r.send(mut s, .Main, .MenuAt { menu: track_menu(t, 500.0, 260.0) }, update) } }
             "shot" => {}
             _ => { let m = command(mut s, "{\"cmd\":${q(step)}}"); let _ = r.send(mut s, .Main, move m, update) }
@@ -486,6 +525,9 @@ pub fn ytm.main() {
                 }
             }
             keep_prefs(s)
+            // What an Undo still held goes now, with a moment to arrive.
+            s.settle()
+            if s.asks.len() > 0 { for a in s.asks { let _ = asks.send(a.clone()) }; Host.ask(); let _ = std.sys.Clock.sleep(std.time.millis(600)) }
             r.close()
             Host.stop()
             std.tasks.Task.join_ok(move worker)

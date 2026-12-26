@@ -81,6 +81,10 @@ ICONS = {
     ),
     0xF107: lambda p: shape(p, [(12, 2), (24, 19), (0, 19)]),
     0xF108: lambda p: shape(p, [(0, 5), (24, 5), (12, 22)]),
+    # Info, a pencil, and lines that shorten, for sorting.
+    0xF109: lambda p: (stroke(p, arc(10, 0, 360)), stroke(p, [(12, 11.5), (12, 16.5)]), dot(p, 12, 7.8, 1.25)),
+    0xF10A: lambda p: stroke(p, [(17, 3), (21, 7), (7.5, 20.5), (2, 22), (3.5, 16.5), (17, 3)]),
+    0xF10B: lambda p: [stroke(p, [(3, y), (x, y)]) for y, x in ((6, 21), (12, 15), (18, 9))],
 }
 order = font.getGlyphOrder()
 for code, draw in ICONS.items():

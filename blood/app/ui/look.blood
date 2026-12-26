@@ -15,11 +15,11 @@ const SEMI: u8 = 18
 const HEAVY: u8 = 19
 const ICONS: u8 = 20
 
+/// The sidebar's own width; dragging its edge changes it.
 const SIDE_W: f32 = 236.0
 const RAIL_W: f32 = 76.0
 const TOP_H: f32 = 64.0
 const BAR_H: f32 = 86.0
-const QUEUE_W: f32 = 340.0
 const QUEUE_ROW: f32 = 62.0
 const QUEUE_TOP: f32 = 96.0
 /// Left of the page, and right of it.
@@ -61,6 +61,14 @@ const I_NAY: str = "\u{e189}"
 const I_TRASH: str = "\u{e18e}"
 const I_GEAR: str = "\u{e154}"
 const I_CHECK: str = "\u{e06c}"
+const I_INFO: str = "\u{f109}"
+const I_EDIT: str = "\u{f10a}"
+const I_EXPAND: str = "\u{e21a}"
+const I_CHECKS: str = "\u{e1d0}"
+const I_MINUS: str = "\u{e23e}"
+const I_SORT: str = "\u{f10b}"
+const I_DOWNLOAD: str = "\u{e0b2}"
+const I_SPARK: str = "\u{e412}"
 // Ours, added to the font by icons/make.py.
 const I_LOVED: str = "\u{f101}"
 const I_PLAY: str = "\u{f102}"
@@ -85,18 +93,18 @@ fn pt(x: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: x } }
 /// Inter has Latin, Greek and Cyrillic. Text with another script in it is set in that script's
 /// Noto face, whole, so its letters join as they should: first and last code point, then faces.
 const SCRIPT_FACE: u8 = 24
-const SCRIPTS: [(u32, u32, str, str); 11] = [
-    (0x0900, 0x097F, "noto/NotoSansDevanagari-Regular.ttf", "noto/NotoSansDevanagari-SemiBold.ttf")
-    (0x0980, 0x09FF, "noto/NotoSansBengali-Regular.ttf", "noto/NotoSansBengali-SemiBold.ttf")
-    (0x0A00, 0x0A7F, "noto/NotoSansGurmukhi-Regular.ttf", "noto/NotoSansGurmukhi-SemiBold.ttf")
-    (0x0A80, 0x0AFF, "noto/NotoSansGujarati-Regular.ttf", "noto/NotoSansGujarati-SemiBold.ttf")
-    (0x0B80, 0x0BFF, "noto/NotoSansTamil-Regular.ttf", "noto/NotoSansTamil-SemiBold.ttf")
-    (0x0C00, 0x0C7F, "noto/NotoSansTelugu-Regular.ttf", "noto/NotoSansTelugu-SemiBold.ttf")
-    (0x0C80, 0x0CFF, "noto/NotoSansKannada-Regular.ttf", "noto/NotoSansKannada-SemiBold.ttf")
-    (0x0D00, 0x0D7F, "noto/NotoSansMalayalam-Regular.ttf", "noto/NotoSansMalayalam-SemiBold.ttf")
-    (0x0600, 0x06FF, "noto/NotoNaskhArabic-Regular.ttf", "noto/NotoNaskhArabic-SemiBold.ttf")
-    (0x0E00, 0x0E7F, "noto/NotoSansThai-Regular.ttf", "noto/NotoSansThai-SemiBold.ttf")
-    (0x1100, 0xFFEF, "noto-cjk/NotoSansCJK-Regular.ttc", "noto-cjk/NotoSansCJK-Bold.ttc")
+const SCRIPTS: [(u32, u32, str); 11] = [
+    (0x0900, 0x097F, "noto/NotoSansDevanagari")
+    (0x0980, 0x09FF, "noto/NotoSansBengali")
+    (0x0A00, 0x0A7F, "noto/NotoSansGurmukhi")
+    (0x0A80, 0x0AFF, "noto/NotoSansGujarati")
+    (0x0B80, 0x0BFF, "noto/NotoSansTamil")
+    (0x0C00, 0x0C7F, "noto/NotoSansTelugu")
+    (0x0C80, 0x0CFF, "noto/NotoSansKannada")
+    (0x0D00, 0x0D7F, "noto/NotoSansMalayalam")
+    (0x0600, 0x06FF, "noto/NotoNaskhArabic")
+    (0x0E00, 0x0E7F, "noto/NotoSansThai")
+    (0x1100, 0xFFEF, "noto-cjk/NotoSansCJK")
 ]
 
 fn face_for(text: str, face: u8) -> u8 {

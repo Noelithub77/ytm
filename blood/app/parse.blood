@@ -282,6 +282,7 @@ fn parse_list(v: std.json.Value, album: bool, id: str) -> Page {
     let head: str = "$two/tabs/0/tabRenderer/content/sectionListRenderer/contents/0"
     let h: str = if has(v, "$head/musicResponsiveHeaderRenderer") { "$head/musicResponsiveHeaderRenderer" } else { "$head/musicEditablePlaylistDetailHeaderRenderer/header/musicResponsiveHeaderRenderer" }
     let p = Page { title: runs_at(v, "$h/title"), about: runs_at(v, "$h/description/musicDescriptionShelfRenderer/description"), thumb: thumb(v, "$h/thumbnail/musicThumbnailRenderer"), list: id.clone() }
+    p.owned = has(v, "$head/musicEditablePlaylistDetailHeaderRenderer")
     let owner = runs_at(v, "$h/straplineTextOne")
     if owner.len() == 0 { owner = str_at(v, "$h/facepile/avatarStackViewModel/text/content") }
     let line = runs_at(v, if album { "$h/subtitle" } else { "$h/secondSubtitle" })
@@ -318,10 +319,80 @@ fn parse_list(v: std.json.Value, album: bool, id: str) -> Page {
 fn parse_artist(v: std.json.Value) -> Page {
     let h: str = if has(v, "header/musicImmersiveHeaderRenderer") { "header/musicImmersiveHeaderRenderer" } else { "header/musicVisualHeaderRenderer" }
     let p = Page { title: runs_at(v, "$h/title"), about: runs_at(v, "$h/description"), subtitle: runs_at(v, "$h/monthlyListenerCount"), thumb: thumb(v, "$h/thumbnail/musicThumbnailRenderer"), list: str_at(v, "$h/startRadioButton/buttonRenderer/navigationEndpoint/watchPlaylistEndpoint/playlistId") }
+    p.channel = str_at(v, "$h/subscriptionButton/subscribeButtonRenderer/channelId")
+    if at(v, "$h/subscriptionButton/subscribeButtonRenderer/subscribed") is .Some(x) { p.subscribed = x.as_bool() ?? false }
     let s = Shelf {}
     each(v, "$TAB/contents") { sec => rows(sec, "musicShelfRenderer/contents", mut p, mut s) }
     carousels(v, "$TAB/contents", true, mut p)
     p
+}
+
+/// What a search suggestion says; its id is the token that forgets a past search.
+fn suggested_words(v: std.json.Value) -> Vec<Link> {
+    let out: Vec<Link> = []
+    each(v, "contents/0/searchSuggestionsSectionRenderer/contents") { i =>
+        for k in ["historySuggestionRenderer", "searchSuggestionRenderer"] {
+            let text = runs_at(i, "$k/suggestion")
+            if text.len() > 0 { out.push(Link { name: text, id: str_at(i, "$k/serviceEndpoint/feedbackEndpoint/feedbackToken") }) }
+        }
+    }
+    out
+}
+
+/// The songs, artists and albums the typed words most likely mean.
+fn suggested_hits(v: std.json.Value) -> Vec<Card> {
+    let out: Vec<Card> = []
+    each(v, "contents/1/searchSuggestionsSectionRenderer/contents") { i =>
+        let .Some(r) = at(i, "musicResponsiveListItemRenderer") else { return }
+        if list_card(r) is .Some(c) { out.push(c) }
+        else if list_item(r) is .Some(t) { out.push(Card { id: t.id.clone(), title: t.title.clone(), subtitle: runs_at(r, "flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text"), thumb: t.thumb.clone(), track: t }) }
+    }
+    out
+}
+
+/// The first object keyed `key` anywhere under `v`.
+fn find_under(v: std.json.Value, key: str, f: |std.json.Value| -> ()) -> bool {
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { if find_under(x, key, f) { return true } } }; return false }
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] == key { f(values[i]); return true } }
+        for i in 0..values.len() { if find_under(values[i], key, f) { return true } }
+    }
+    false
+}
+
+/// "View song credits": each role, and its names one per line.
+fn credits(v: std.json.Value) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let _ = find_under(v, "dismissableDialogRenderer") { d =>
+        each(d, "sections") { s =>
+            let names = runs_at(s, "dismissableDialogContentSectionRenderer/subtitle").trim().clone()
+            if names.len() > 0 { out.push(Link { name: runs_at(s, "dismissableDialogContentSectionRenderer/title"), id: names }) }
+        }
+    }
+    out
+}
+
+/// The account's name and photo.
+fn account(v: std.json.Value) -> (str, str) {
+    let name: str = ""
+    let photo: str = ""
+    let _ = find_under(v, "activeAccountHeaderRenderer") { h =>
+        name = runs_at(h, "accountName")
+        each(h, "accountPhoto/thumbnails") { t => photo = str_at(t, "url") }
+    }
+    (name, photo)
+}
+
+/// The playlists youtube.com ticks for a song; `any`: whether it listed any at all.
+fn holding(v: std.json.Value, mut out: Vec<str>, mut any: bool) {
+    if at(v, "playlistAddToOptionRenderer") is .Some(o) {
+        any = true
+        let id = str_at(o, "playlistId")
+        if str_at(o, "containsSelectedVideos") == "ALL" { out.push(if id.starts_with("VL") { id[2..id.len()].clone() } else { id }) }
+        return
+    }
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { holding(x, mut out, mut any) } } }
+    else if v is .Object { values, .. } { for i in 0..values.len() { holding(values[i], mut out, mut any) } }
 }
 
 /// A radio or a list's own queue.

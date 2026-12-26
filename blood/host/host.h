@@ -30,6 +30,7 @@ typedef struct {
 int32_t ytmh_start(void);
 void ytmh_stop(void);
 uint64_t ytmh_rust_file(const uint8_t *name, size_t n, uint8_t *out, size_t cap); uint64_t ytmh_gpu_us(void);
+int32_t ytmh_readable(const uint8_t *path, size_t n);
 uint64_t ytmh_work(void);
 uint64_t ytmh_cpu_us(void); // this thread's own work so far, for timing frames
 int32_t ytmh_wake_fd(void); // readable whenever the UI has something to look at

@@ -13,7 +13,8 @@ enum Sound {
 }
 
 /// A song's or card's right-click menu, open at a point.
-struct Menu { x: f32, y: f32, track: Track, card: Card, song: bool, dial: bool, lists: bool }
+/// `kind`: "" for a song or a card, "sort", "list" for the page's own, or "me" for the account.
+struct Menu { x: f32, y: f32, kind: str = "", track: Track = Track {}, card: Card = Card {}, song: bool = false, dial: bool = false, place: str = "", row: u64 = 0 }
 
 struct Pic { image: Option<ui.ImageId> = .None, px: u32 = 0, asked: u32 = 0, used: u64 = 0 }
 
@@ -33,6 +34,10 @@ struct Prefs {
     autoplay: bool = true
     moving: bool = true
     level: bool = true
+    /// Each list's sort, by its page.
+    sorts: Vec<Link> = []
+    side_set: f32 = SIDE_W
+    queue_set: f32 = 340.0
 }
 
 struct State {
@@ -132,6 +137,36 @@ struct State {
     moving: bool = true
     level: bool = true
 
+    // Lists (lists.blood).
+    find: str = ""
+    find_on: str = ""
+    sorts: Vec<Link> = []
+    shown: Arranged = Arranged {}
+    edits: u64 = 0
+    picked: Vec<u64> = []
+    lift: Option<Lift> = .None
+    /// How many drags there were: a new one starts its springs afresh.
+    lifts: u64 = 0
+    undo: Option<Undo> = .None
+    side_y: f32 = 0.0
+    side_glide: Glide = Glide {}
+    /// The widths the edges were dragged to, and whether one is being dragged.
+    side_set: f32 = SIDE_W
+    queue_set: f32 = 340.0
+    sizing: bool = false
+    /// Albums and playlists saved or let go here, ahead of the library's own list.
+    kept: Map<str, bool>
+    // Sheets (sheets.blood).
+    sheet: Sheet = Sheet {}
+    /// Whether the search box's suggestions show, and the row picked there (0: none).
+    suggest: bool = false
+    suggest_n: u64 = 0
+    suggest_at: u64 = 0
+    words: Vec<Link> = []
+    hits: Vec<Card> = []
+    /// The account's name and photo.
+    account: Link = Link {}
+
     asks: Vec<Ask> = []
     sound: Vec<Sound> = []
     save: bool = false
@@ -171,9 +206,45 @@ enum Msg {
     QueueClear
     Set { what: str }
     Dislike { track: Track }
-    /// The menu's list of playlists to add its song to.
-    Lists
-    Put { list: str, name: str, track: Track }
+    /// Opens the list of playlists to add songs to.
+    AddTo { tracks: Vec<Track> }
+    PutIn { list: str, name: str, tracks: Vec<Track>, how: str }
+    NewList { tracks: Vec<Track> }
+    EditList
+    DeleteList
+    /// Saves the page's album or playlist to the library, or follows its artist.
+    Keep { on: bool }
+    TakeOut { row: u64 }
+    /// The page's songs: "next", "queue", "radio" or "add".
+    PageDo { what: str }
+    Info { track: Track }
+    About { title: str, text: str }
+    Undo
+    Find { text: str }
+    Sort { by: str }
+    Pick { ix: u64, reach: bool }
+    PicksDo { what: str }
+    Lift { place: str, row: u64, x: f32, y: f32 }
+    LiftDrop
+    SideScroll { dy: f32, t: u64 }
+    /// An edge being dragged to a width: "side" or "queue"; done when it's let go.
+    Edge { which: str, w: f32, done: bool }
+    Sheet { kind: str }
+    SheetClose
+    SheetFind { text: str }
+    SheetName { text: str }
+    SheetAbout { text: str }
+    SheetPrivacy { to: str }
+    SheetMove { by: i64 }
+    SheetRun { at: u64 }
+    SheetOk
+    TickList { list: str, name: str }
+    SearchFor { text: str }
+    SuggestAsk { n: u64 }
+    SuggestMove { by: i64 }
+    SuggestOff
+    Hit { at: u64 }
+    Forget { at: u64 }
     Toggle_play
     Next
     Prev
@@ -220,6 +291,7 @@ fn State.new(p: Prefs) -> State {
         sky: [ui.ImageId.none() for _ in 0..5]
         along: Map.new<str, u64>()
         liked: Map.new<str, bool>()
+        kept: Map.new<str, bool>()
         pics: Map.new<str, Pic>()
         queue, at
         start_at: p.pos
@@ -229,6 +301,7 @@ fn State.new(p: Prefs) -> State {
         queue_open: p.queue_open, rail: p.rail
         dial_order: p.dial_order.clone(), country: p.country.clone()
         autoplay: p.autoplay, moving: p.moving, level: p.level
+        sorts: p.sorts.clone(), side_set: between(p.side_set, 200.0, 420.0), queue_set: between(p.queue_set, 280.0, 560.0)
     }
 }
 
@@ -240,6 +313,7 @@ fn State.prefs(s: State) -> Prefs {
         dial_order: s.dial_order.clone(), country: s.country.clone()
         queue: s.queue.clone(), at: s.at, pos: s.position()
         autoplay: s.autoplay, moving: s.moving, level: s.level
+        sorts: s.sorts.clone(), side_set: s.side_set, queue_set: s.queue_set
     }
 }
 
@@ -253,6 +327,18 @@ fn State.duration(s: State) -> f64 {
 }
 
 fn State.position(s: State) -> f64 { if s.goal is .Some(to) { to } else if s.loaded { s.player.position } else { s.start_at } }
+
+/// Whether the page's album or playlist is in the library.
+fn State.keeps(s: State, page: str) -> bool {
+    if s.kept.lookup(page) is .Some(on) { return on }
+    let .Some(p) = s.pages.get_view(if page.starts_with("album:") { "library:albums" } else { "library:playlists" }) else { return false }
+    for sh in p.shelves { for c in sh.cards { if c.id == key_id(page) { return true } } }
+    false
+}
+
+fn State.side_goal(s: State) -> f32 { if s.rail { RAIL_W } else { s.side_set } }
+/// How tall the sidebar's list of playlists is.
+fn State.side_room(s: State) -> f32 { max0(s.h - BAR_H - lists_top(if s.rail { 0.0 } else { 1.0 }) - 64.0) }
 
 fn State.likes(s: State, id: str) -> bool { s.liked.get(id) ?? false }
 
@@ -273,6 +359,8 @@ fn State.place(s: State) -> str { if s.at_home { s.country.clone() } else { "US"
 fn State.go(mut s: State, key: str) {
     s.now = false
     s.menu = .None
+    s.suggest = false
+    s.picked = []
     if key == s.page { s.glide = Glide { left: s.glide.left - (s.scroll.get(key) ?? 0.0) }; s.scroll.insert(key.clone(), 0.0); return }
     s.back.push(s.page.clone())
     if s.back.len() > 60 { drop_at(mut s.back, 0) }
@@ -284,6 +372,7 @@ fn State.go(mut s: State, key: str) {
 }
 
 fn State.say(mut s: State, text: str, mut c: ui.Cmds<Msg>) {
+    s.settle()
     s.toast = text.clone()
     s.toast_n += 1
     c.after(std.time.millis(2600), .ToastOver { n: s.toast_n })
@@ -388,7 +477,7 @@ fn State.set_like(mut s: State, t: Track, on: bool) {
     if move s.pages.lookup("liked") is .Some(next) {
         for i in 0..next.tracks.len() { if next.tracks[i].id == t.id { drop_at(mut next.tracks, i); break } }
         if on { put_at(mut next.tracks, 0, t.clone()) }
-        s.pages.insert("liked", next)
+        s.put_page("liked", next)
     }
 }
 

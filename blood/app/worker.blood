@@ -11,12 +11,26 @@ pub enum Ask {
     Stream { id: str, generation: u64 }
     Like { id: str, on: bool }
     Dislike { id: str }
-    Put { list: str, id: str }
     Dial { song: bool, id: str, pin: bool }
     Lyrics { track: Track }
     /// Put the song in the account's history.
     Played { id: str }
+    /// What typing leads to: past searches with nothing typed.
     Suggest { text: str }
+    Forget { token: str }
+    /// Edits one of the account's playlists. `actions` is YouTube's own list of them, as JSON;
+    /// `again` loads the playlist anew once it's done.
+    Edit { list: str, actions: str, what: str, again: bool }
+    /// Adds songs, asking first when some are there already unless told how: "", "skip" or "add".
+    Put { list: str, name: str, tracks: Vec<Track>, how: str }
+    Create { name: str, tracks: Vec<Track> }
+    Delete { list: str, name: str }
+    Save { list: str, on: bool, page: str }
+    Subscribe { channel: str, on: bool, page: str }
+    /// Which of the account's playlists have the song.
+    Holding { id: str }
+    Credits { id: str }
+    Account
 }
 
 @derive(Eq, std.Json)
@@ -35,6 +49,13 @@ pub enum News {
     Played
     Failed { key: str, why: str }
     SignedIn { yes: bool }
+    Suggest { text: str, words: Vec<Link>, hits: Vec<Card> }
+    /// A playlist was changed: "made", "gone", or "same" when the songs are there already.
+    List { did: str, id: str, name: str, tracks: Vec<Track> }
+    Holding { id: str, lists: Vec<str>, known: bool }
+    /// Who made a song: a role, and names one per line.
+    Credits { id: str, rows: Vec<Link>, ok: bool }
+    Account { name: str, photo: str }
 }
 
 /// What a request was for, kept until its reply.
@@ -54,6 +75,16 @@ enum Want {
     Rotate
     Site
     Done { what: str }
+    Suggest { text: str }
+    Edit { list: str, what: str, again: bool }
+    Put { list: str, name: str, tracks: Vec<Track>, how: str }
+    Create { name: str }
+    Delete { list: str, name: str }
+    /// A page to load again once it's done.
+    Then { key: str, what: str }
+    Holding { id: str }
+    Credits { id: str }
+    Account
 }
 
 struct Sent { want: Want, url: str, body: str, signed: bool, tries: u32 }
@@ -115,6 +146,9 @@ priv fn Worker.send(mut w: Worker, move s: Sent) needs { Host, std.sys.Clock } {
         head = "User-Agent: ytm-rs\n"
     } else if s.want is .Views { .. } {
         head = "User-Agent: $CHROME\nOrigin: $TUBE\nX-YouTube-Client-Name: 1\nX-YouTube-Client-Version: $TUBE_VERSION\nCookie: SOCS=CAISAiAD\nContent-Type: application/json\n"
+    } else if s.want is .Holding { .. } {
+        head = "User-Agent: $CHROME\nOrigin: $TUBE\nX-Origin: $TUBE\nReferer: $TUBE/\nX-YouTube-Client-Name: 1\nX-YouTube-Client-Version: $TUBE_VERSION\nContent-Type: application/json\n"
+        w.session.sign(TUBE, now_s(), mut head)
     } else if s.want is .Rotate {
         head = "User-Agent: $CHROME\nOrigin: https://accounts.youtube.com\nContent-Type: application/json\nCookie: ${w.session.cookie}\n"
     } else if s.signed {
@@ -228,10 +262,44 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
             if w.read_only { return }
             w.call("like/dislike", "\"target\":{\"videoId\":${q(id)}}", true, .Done { what: "dislike" })
         }
-        .Put { list, id } => {
+        .Put { list, name, tracks, how } => {
             if w.read_only { return }
-            w.call("browse/edit_playlist", "\"playlistId\":${q(list)},\"actions\":[{\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\":${q(id)}}]", true, .Done { what: "adding to the playlist" })
+            // DEDUPE_OPTION_SKIP skips the check, not the songs: it's the one that adds twice.
+            let option = match how { "skip" => "DEDUPE_OPTION_DROP_DUPLICATE", "add" => "DEDUPE_OPTION_SKIP", _ => "DEDUPE_OPTION_CHECK" }
+            let actions = joined(["{\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\":${q(t.id)},\"dedupeOption\":\"$option\"}" for t in tracks])
+            w.call("browse/edit_playlist", "\"playlistId\":${q(list)},\"actions\":[$actions]", true, .Put { list, name, tracks, how })
         }
+        .Edit { list, actions, what, again } => {
+            if w.read_only { return }
+            w.call("browse/edit_playlist", "\"playlistId\":${q(list)},\"actions\":$actions", true, .Edit { list, what, again })
+        }
+        .Create { name, tracks } => {
+            if w.read_only { return }
+            let ids = joined([q(t.id) for t in tracks])
+            // YouTube Music errors out on titles with these.
+            w.call("playlist/create", "\"title\":${q(name.replace("<", "").replace(">", ""))},\"description\":\"\",\"privacyStatus\":\"PRIVATE\",\"videoIds\":[$ids]", true, .Create { name })
+        }
+        .Delete { list, name } => {
+            if w.read_only { return }
+            w.call("playlist/delete", "\"playlistId\":${q(list)}", true, .Delete { list, name })
+        }
+        .Save { list, on, page } => {
+            if w.read_only { return }
+            w.call(if on { "like/like" } else { "like/removelike" }, "\"target\":{\"playlistId\":${q(list)}}", true, .Then { key: page, what: "library change" })
+        }
+        .Subscribe { channel, on, page } => {
+            if w.read_only { return }
+            w.call(if on { "subscription/subscribe" } else { "subscription/unsubscribe" }, "\"channelIds\":[${q(channel)}]", true, .Then { key: page, what: "subscription" })
+        }
+        .Holding { id } => {
+            if !w.session.signed_in() { return }
+            let body = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"$TUBE_VERSION\",\"hl\":${q(w.hl)},\"gl\":${q(w.gl)}}},\"videoIds\":[${q(id)}],\"excludeWatchLater\":true}"
+            w.send(Sent { want: .Holding { id }, url: "$TUBE/youtubei/v1/playlist/get_add_to_playlist?prettyPrint=false", body, signed: true, tries: 0 })
+        }
+        .Credits { id } => w.call("browse", "\"browseId\":${q("MPTC$id")}", false, .Credits { id })
+        .Account => { if w.session.signed_in() { w.call("account/account_menu", "\"deviceTheme\":\"DEVICE_THEME_SUPPORTED\"", true, .Account) } }
+        .Suggest { text } => w.call("music/get_search_suggestions", "\"input\":${q(text)}", true, .Suggest { text })
+        .Forget { token } => { if !w.read_only { w.call("feedback", "\"feedbackTokens\":[${q(token)}]", true, .Done { what: "removal of the search" }) } }
         .Dial { song, id, pin } => {
             if w.read_only { return }
             w.call("feedback", "\"feedbackTokens\":[${q(dial_token(song, id, pin))}]", true, .Done { what: "Speed dial" })
@@ -250,7 +318,6 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
             if w.read_only || !w.session.signed_in() || w.sts == 0 { return }
             w.call("player", "\"videoId\":${q(id)},\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":${w.sts}}}", true, .Tracking)
         }
-        .Suggest { .. } => {}
     }
 }
 
@@ -439,9 +506,50 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             if what == "played" { if ok { tell(news, .Played) } }
             else if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the $what. ${failure(ev.status)}" }) }
         }
+        .Suggest { text } => { if ok { tell(news, .Suggest { text, words: suggested_words(v), hits: suggested_hits(v) }) } }
+        .Edit { list, what, again } => {
+            if !ok || !done_well(v) { tell(news, .Failed { key: "", why: "YouTube Music didn't take the $what." }); w.fetch("playlist:$list"); return }
+            if again { w.fetch("playlist:$list") }
+        }
+        .Put { list, name, tracks, how } => {
+            if ok && done_well(v) { tell(news, .List { did: "put", id: list.clone(), name, tracks }); w.fetch("playlist:$list"); return }
+            // A refusal that offers the same add with the check left out: the songs are there.
+            if ok && how.len() == 0 && body.contains("DEDUPE_OPTION_SKIP") { tell(news, .List { did: "same", id: list, name, tracks }) }
+            else { tell(news, .Failed { key: "", why: "Couldn't add to $name. ${if ok { "" } else { failure(ev.status) }}" }) }
+        }
+        .Create { name } => {
+            let id = str_at(v, "playlistId")
+            if id.len() == 0 { tell(news, .Failed { key: "", why: "Couldn't make the playlist. ${if ok { "" } else { failure(ev.status) }}" }); return }
+            tell(news, .List { did: "made", id, name, tracks: [] })
+            w.fetch("library:playlists")
+        }
+        .Delete { list, name } => {
+            if !ok || !done_well(v) { tell(news, .Failed { key: "", why: "Couldn't delete $name." }); return }
+            let _ = Host.store_put("playlist:$list", "")
+            tell(news, .List { did: "gone", id: list, name, tracks: [] })
+            w.fetch("library:playlists")
+        }
+        .Then { key, what } => {
+            if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the $what. ${failure(ev.status)}" }) }
+            w.fetch(key)
+        }
+        .Holding { id } => {
+            let lists: Vec<str> = []
+            let any = false
+            if ok { holding(v, mut lists, mut any) }
+            tell(news, .Holding { id, lists, known: any })
+        }
+        .Credits { id } => tell(news, .Credits { id, rows: credits(v), ok: ok || ev.status == 404 })
+        .Account => {
+            let (name, photo) = account(v)
+            if name.len() > 0 { let _ = Host.store_put("account", std.json.encode(Link { name: name.clone(), id: photo.clone() })); tell(news, .Account { name, photo }) }
+        }
         _ => {}
     }
 }
+
+/// An edit's answer: it says so when it didn't happen, with a status of 200.
+priv fn done_well(v: std.json.Value) -> bool { let s = str_at(v, "status"); s.len() == 0 || s.contains("SUCCEEDED") }
 
 /// A live page: shown, and kept once it's whole. Long lists carry on in the background.
 priv fn Worker.arrived(mut w: Worker, key: str, move page: Page, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {

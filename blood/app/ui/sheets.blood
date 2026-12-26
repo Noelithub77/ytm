@@ -1,0 +1,410 @@
+/// What opens in front of the page: the command palette, dialogs and search suggestions.
+namespace ytm
+
+/// The one open now; kind "" is none.
+struct Sheet {
+    kind: str = ""
+    name: str = ""
+    about: str = ""
+    privacy: str = ""
+    find: str = ""
+    /// The row the arrow keys are on.
+    at: u64 = 0
+    list: str = ""
+    tracks: Vec<Track> = []
+    /// Song info: a role, and names one per line.
+    rows: Vec<Link> = []
+    ready: bool = false
+    /// Add to playlist: the ones that have the song.
+    ticks: Vec<str> = []
+    thumb: str = ""
+}
+
+/// One thing the palette can do.
+struct Entry { icon: str, label: str, detail: str, group: str, msg: Msg }
+
+fn State.show_sheet(mut s: State, move sheet: Sheet, mut c: ui.Cmds<Msg>) {
+    s.menu = .None
+    s.suggest = false
+    let field = match sheet.kind { "palette" | "add" => "find", "new" | "edit" => "name", _ => "" }
+    s.sheet = move sheet
+    c.focus(if field.len() > 0 { sheet_id(s.sheet.kind, field) } else { ui.Id.none() })
+}
+
+fn sheet_id(kind: str, field: str) -> ui.Id { ui.key("root").child("sheet").child("at").child("card:$kind").child(field).child("b").child("q") }
+
+/// How well `find` matches `text`: every word's letters in order, better at the start of a
+/// word and together. None: it doesn't.
+fn fuzzy(find: str, text: str) -> Option<i64> {
+    let low = std.text.lower(text)
+    let sum: i64 = 0
+    for w0 in std.text.lower(find).split(" ") {
+        let w = w0.trim()
+        if w.len() == 0 { continue }
+        let best: i64 = -1
+        for start in 0..low.len() {
+            if low.byte(start) != w.byte(0) { continue }
+            let score: i64 = if start == 0 { 4 } else { 0 }
+            let at = start
+            let ok = true
+            for k in 0..w.len() {
+                let i = at
+                while i < low.len() && low.byte(i) != w.byte(k) { i += 1 }
+                if i == low.len() { ok = false; break }
+                score += 1
+                if i == 0 || low.byte(i - 1) == ' ' { score += 8 }
+                if k > 0 && i == at { score += 6 }
+                at = i + 1
+            }
+            if ok && score > best { best = score }
+        }
+        if best < 0 { return .None }
+        sum += best
+    }
+    .Some(sum)
+}
+
+test "the palette ranks a word's start over its middle, and needs every word" {
+    assert (fuzzy("li", "Liked songs") ?? 0) > (fuzzy("li", "Explore links") ?? 0)
+    assert fuzzy("lkd", "Liked songs") is .Some(_)
+    assert fuzzy("liked cat", "Liked songs") is .None
+}
+
+priv fn entry(mut out: Vec<Entry>, icon: str, label: str, detail: str, group: str, move msg: Msg) { out.push(Entry { icon: icon.clone(), label: label.clone(), detail: detail.clone(), group: group.clone(), msg: move msg }) }
+
+/// Everything the palette lists for what's typed, best first and kept together by group.
+fn palette(s: State) -> Vec<Entry> {
+    let all: Vec<Entry> = []
+    for i in 0..NAV.len() { let (key, name, icon, cap, _) = NAV[i]; entry(mut all, icon, name, cap, "Pages", .Go { key: key.clone() }) }
+    entry(mut all, I_DISC, "Library: albums", "", "Pages", .Go { key: "library:albums" })
+    entry(mut all, I_USER, "Library: artists", "", "Pages", .Go { key: "library:artists" })
+    entry(mut all, I_GEAR, "Settings", "", "Pages", .Go { key: "settings" })
+    if s.queue.len() > 0 { entry(mut all, I_UP, "Now playing", "Up", "Pages", .Now { open: true }) }
+    entry(mut all, if s.playing { I_PAUSE } else { I_PLAY }, if s.playing { "Pause" } else { "Play" }, "Space", "Actions", .Toggle_play)
+    entry(mut all, I_NEXT, "Next song", "Ctrl+Right", "Actions", .Next)
+    entry(mut all, I_BACK, "Previous song", "Ctrl+Left", "Actions", .Prev)
+    entry(mut all, I_SHUFFLE, if s.shuffle { "Shuffle off" } else { "Shuffle on" }, "", "Actions", .Shuffle)
+    entry(mut all, I_REPEAT, match s.repeat { .Off => "Repeat all", .All => "Repeat this song", .One => "Repeat off" }, "", "Actions", .Repeat)
+    if s.song() is .Some(t) {
+        entry(mut all, if s.likes(t.id) { I_LOVED } else { I_HEART }, if s.likes(t.id) { "Remove like" } else { "Like this song" }, "", "Actions", .LikePlaying)
+        entry(mut all, I_ADD, "Add this song to a playlist", "", "Actions", .AddTo { tracks: [t.clone()] })
+        entry(mut all, I_INFO, "Song info", "", "Actions", .Info { track: t.clone() })
+        entry(mut all, I_MIC, "Lyrics", "", "Actions", .LyricsShow)
+    }
+    entry(mut all, I_QUEUE, if s.queue_open { "Hide queue" } else { "Show queue" }, "Q", "Actions", .QueueOpen)
+    entry(mut all, I_ADD, "New playlist", "", "Actions", .NewList { tracks: [] })
+    entry(mut all, I_REFRESH, "Refresh this page", "F5", "Actions", .Refresh)
+    entry(mut all, I_EXPAND, "Full screen", "", "Actions", .Fullscreen)
+    for c in s.side_lists() { entry(mut all, I_QUEUE, c.title, "", "Playlists", .Go { key: "playlist:${c.id}" }) }
+    let find = s.sheet.find.trim().clone()
+    if find.len() == 0 { return all }
+    let scored: Vec<(i64, u64)> = []
+    for i in 0..all.len() { if fuzzy(find, all[i].label) is .Some(n) { scored.push((-n, i)) } }
+    scored.sort()
+    let groups: Vec<str> = []
+    for x in scored { if !groups.contains(all[x.1].group) { groups.push(all[x.1].group.clone()) } }
+    let out: Vec<Entry> = []
+    for g in groups { for x in scored { if all[x.1].group == g { out.push(all[x.1].clone()) } } }
+    entry(mut out, I_SEARCH, "Search for \"$find\"", "Enter", "Search", .SearchFor { text: find })
+    out
+}
+
+/// The playlists a song can be added to, by what's typed.
+fn State.lists_to_add(s: State) -> Vec<Card> {
+    let find = std.text.lower(s.sheet.find.trim())
+    [c.clone() for c in s.side_lists() if own_list(c.id) && (find.len() == 0 || std.text.lower(c.title).contains(find))]
+}
+
+// ---- Drawing
+
+/// A text box with a label that shows while it's empty.
+priv fn box_field(mut v: ui.View<Msg>, key: str, icon: str, hint: str, value: str, w: f32, make: |move str| -> Msg) {
+    let bg = v.style(ui.Style { overlay: true, bg: .Some(glass(0.08)), radius: 10.0, pad: ui.Insets.xy(12.0, 0.0) })
+    let st = v.style(ui.Style { overlay: true, font: font(face_for(value, REGULAR), 15.0), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
+    v.col(key, ui.Box { w: pt(w) }) { v =>
+        v.row("b", ui.Box { w: pt(w), h: pt(42.0), align: .Center, gap: 10.0, style: bg }) { v =>
+            let room = w - 24.0 - (if icon.len() > 0 { 28.0 } else { 0.0 })
+            if icon.len() > 0 { glyph(mut v, "i", icon, 18.0, 17.0, ink(DIM)) }
+            v.field("q", hint, value, ui.FieldSpec { w: pt(room), h: pt(24.0), style: st }) { move t => make(move t) }
+            v.on_key(.Enter, ui.Mods {}, .SheetOk)
+            v.on_key(.Escape, ui.Mods {}, .Escape)
+            v.on_key(.Down, ui.Mods {}, .SheetMove { by: 1 })
+            v.on_key(.Up, ui.Mods {}, .SheetMove { by: -1 })
+        }
+    }
+}
+
+priv fn label(mut v: ui.View<Msg>, key: str, text: str, w: f32) { v.col(key, ui.Box { w: pt(w), h: pt(24.0), justify: .Start }) { v => line(mut v, "t", text, MEDIUM, 13.0, ink(DIM), w) } }
+
+/// Up to `n` lines of text, broken between words to fit `w`.
+fn wrapped(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for para in text.split("\n") {
+        let now: str = ""
+        for word in para.split(" ") {
+            let next = if now.len() == 0 { word.clone() } else { "$now $word" }
+            if v.measure_text(next, f) > w && now.len() > 0 { out.push(now); now = word.clone() } else { now = next }
+            if out.len() >= n { return out }
+        }
+        out.push(now)
+        if out.len() >= n { return out }
+    }
+    out
+}
+
+priv fn sheet_button(mut v: ui.View<Msg>, key: str, text: str, bg: ui.Color, hover: ui.Color, fg: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { overlay: true, corners: .Capsule, pad: ui.Insets.xy(20.0, 0.0), bg: .Some(bg), hover_bg: .Some(hover) })
+    let ts = v.style(ui.Style { overlay: true, font: font(SEMI, 14.0), color: .Some(fg) })
+    v.row(key, ui.Box { w: .Hug, h: pt(38.0), align: .Center, style: st }) { v => v.text("t", text, ts) }
+    v.on_click(move msg)
+}
+
+priv fn button_row(mut v: ui.View<Msg>, s: State, w: f32, ok: str, ready: bool, danger: bool) {
+    v.row("go", ui.Box { w: pt(w), h: pt(58.0), align: .End, justify: .End, gap: 10.0 }) { v =>
+        if ok.len() > 0 {
+            sheet_button(mut v, "no", "Cancel", glass(0.09), glass(0.16), ink(TEXT), .SheetClose)
+            sheet_button(mut v, "ok", ok, if danger { ink(0xE5384F) } else if ready { ink(TEXT) } else { glass(0.2) }, if danger { ink(0xF04A60) } else { glass(1.0) }, if danger { glass(1.0) } else { ink(BG) }, if ready { .SheetOk } else { .Nothing })
+        } else { sheet_button(mut v, "ok", "Done", glass(0.09), glass(0.16), ink(TEXT), .SheetClose) }
+    }
+}
+
+fn sheet_view(mut v: ui.View<Msg>, s: State) {
+    let kind = s.sheet.kind
+    if kind.len() == 0 { return }
+    let full = v.style(ui.Style { overlay: true, blocks_input: true })
+    let dim = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(shade(if kind == "palette" { 0.45 } else { 0.55 })), fade_enter: true, fade_exit: true })
+    let w = between(if kind == "palette" { 560.0 } else { 440.0 }, 200.0, s.w - 32.0)
+    let pad: f32 = if kind == "palette" { 8.0 } else { 26.0 }
+    let card = v.style(ui.Style { overlay: true, bg: .Some(ink(MENU)), radius: 18.0, border_w: 1.0, border: .Some(glass(0.08)), pad: ui.Insets.all(pad), shadow_blur: 50.0, shadow_dy: 18.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true, enter_dy: 10.0 })
+    v.stack("sheet", ui.Box { w: pt(s.w), h: pt(s.h), style: full }) { v =>
+        v.rect("dim", ui.Box { w: pt(s.w), h: pt(s.h), style: dim })
+        v.on_click(.SheetClose)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        v.col("at", ui.Box { w: pt(s.w), h: pt(s.h), align: .Center, justify: if kind == "palette" { .Start } else { .Center }, pad: ui.Insets { left: 0.0, top: if kind == "palette" { max2(s.h * 0.12, 24.0) } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { v =>
+            v.col("card:$kind", ui.Box { w: pt(w), style: card }) { v => sheet_body(mut v, s, w - pad * 2.0) }
+            v.on_input { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(.SheetMove { by: if dy > 0.0 { 1 } else { -1 } }), _ => .Pass } }
+        }
+    }
+}
+
+priv fn sheet_body(mut v: ui.View<Msg>, s: State, w: f32) {
+    let sh = s.sheet
+    let title = match sh.kind { "add" => "Add to playlist", "new" => "New playlist", "edit" => "Edit playlist", "delete" => "Delete playlist?", "info" => "Song info", "dupes" => "Already in the playlist", "about" => sh.name, _ => "" }
+    if title.len() > 0 { v.col("title", ui.Box { w: pt(w), h: pt(46.0) }) { v => line(mut v, "t", title, HEAVY, 22.0, ink(TEXT), w) } }
+    match sh.kind {
+        "palette" => palette_view(mut v, s, w)
+        "add" => add_view(mut v, s, w)
+        "new" => {
+            label(mut v, "l1", "Name", w)
+            box_field(mut v, "name", "", "My playlist", sh.name, w) { move t => .SheetName { text: move t } }
+            v.col("n", ui.Box { w: pt(w), h: pt(30.0), justify: .End }) { v => line(mut v, "t", if sh.tracks.len() > 1 { "Private. ${sh.tracks.len()} songs go in it." } else { "Private: only you can see it." }, REGULAR, 13.0, ink(FAINT), w) }
+            button_row(mut v, s, w, "Create", sh.name.trim().len() > 0, false)
+        }
+        "edit" => {
+            label(mut v, "l1", "Name", w)
+            box_field(mut v, "name", "", "Playlist name", sh.name, w) { move t => .SheetName { text: move t } }
+            v.spacer("g1", .Fill, pt(16.0))
+            label(mut v, "l2", "Description", w)
+            box_field(mut v, "about", "", "Add an optional description", sh.about, w) { move t => .SheetAbout { text: move t } }
+            v.spacer("g2", .Fill, pt(16.0))
+            label(mut v, "l3", "Visibility", w)
+            v.row("vis", ui.Box { w: pt(w), gap: 8.0 }) { v => for (to, name) in [("PRIVATE", "Private"), ("UNLISTED", "Unlisted"), ("PUBLIC", "Public")] { choice(mut v, to, name, sh.privacy == to, .SheetPrivacy { to: to.clone() }) } }
+            button_row(mut v, s, w, "Save", sh.name.trim().len() > 0, false)
+        }
+        "delete" => { paragraph(mut v, "b", "“${sh.name}” will be removed from your YouTube Music library. This can't be undone.", w, 4); button_row(mut v, s, w, "Delete", true, true) }
+        "dupes" => {
+            let n = sh.tracks.len()
+            paragraph(mut v, "b", if n == 1 { "“${sh.tracks[0].title}” is already in “${sh.name}”. Add it anyway?" } else { "Some of these $n songs are already in “${sh.name}”." }, w, 4)
+            if n > 1 { v.row("skip", ui.Box { w: pt(w), h: pt(44.0), align: .End }) { v => choice(mut v, "s", "Add only the new ones", false, .PutIn { list: sh.list.clone(), name: sh.name.clone(), tracks: sh.tracks.clone(), how: "skip" }) } }
+            button_row(mut v, s, w, "Add anyway", true, false)
+        }
+        "about" => { paragraph(mut v, "b", sh.about, w, 18); button_row(mut v, s, w, "", true, false) }
+        _ => info_view(mut v, s, w)
+    }
+}
+
+/// A pill for one of a few choices, inside a sheet.
+fn choice(mut v: ui.View<Msg>, key: str, text: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { overlay: true, corners: .Capsule, pad: ui.Insets.xy(14.0, 0.0), bg: .Some(if on { ink(TEXT) } else { glass(0.09) }), hover_bg: .Some(if on { ink(TEXT) } else { glass(0.15) }) })
+    let ts = v.style(ui.Style { overlay: true, font: font(SEMI, 13.0), color: .Some(if on { ink(BG) } else { ink(TEXT) }) })
+    v.row(key, ui.Box { w: .Hug, h: pt(32.0), align: .Center, style: st }) { v => v.text("t", text, ts) }
+    v.on_click(move msg)
+}
+
+priv fn paragraph(mut v: ui.View<Msg>, key: str, text: str, w: f32, most: u64) {
+    let lines = wrapped(mut v, text, font(face_for(text, REGULAR), 14.0), w, most)
+    v.col(key, ui.Box { w: pt(w) }) { v => for i in 0..lines.len() { v.col_ix(i, ui.Box { w: pt(w), h: pt(21.0) }) { v => line(mut v, "t", lines[i], REGULAR, 14.0, ink(DIM), w + 20.0) } } }
+}
+
+priv fn info_view(mut v: ui.View<Msg>, s: State, w: f32) {
+    let sh = s.sheet
+    if sh.tracks.len() > 0 {
+        let t = sh.tracks[0]
+        v.row("top", ui.Box { w: pt(w), gap: 16.0, align: .Center }) { v =>
+            cover(mut v, s, "p", t.thumb, 72.0, 8.0)
+            v.col("n", ui.Box { w: pt(w - 88.0), gap: 2.0 }) { v =>
+                line(mut v, "t", t.title, SEMI, 16.0, ink(TEXT), w - 88.0)
+                line(mut v, "a", t.artist_line(), REGULAR, 14.0, ink(DIM), w - 88.0)
+                let more: Vec<str> = []
+                if t.album.name.len() > 0 { more.push(t.album.name.clone()) }
+                if t.secs > 0 { more.push(clock(t.secs.to_u64())) }
+                if t.plays.len() > 0 { more.push(t.plays.clone()) }
+                let sub: str = ""
+                for m in more { if sub.len() > 0 { sub.push(" • ") }; sub.push(m) }
+                line(mut v, "m", sub, REGULAR, 13.0, ink(FAINT), w - 88.0)
+            }
+        }
+        v.spacer("g", .Fill, pt(18.0))
+    }
+    if !sh.ready { v.spacer("wait", .Fill, pt(40.0)) }
+    else if sh.rows.len() == 0 { paragraph(mut v, "none", "YouTube Music has no credits for this one. Only songs have them, not videos.", w, 3) }
+    let left: i64 = 13
+    for i in 0..sh.rows.len() {
+        let names = [n.clone() for n in sh.rows[i].id.split("\n") if n.trim().len() > 0]
+        if left <= 0 { break }
+        v.row_at("c", i, ui.Box { w: pt(w), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { v =>
+            v.col("r", ui.Box { w: pt(150.0) }) { v => line(mut v, "t", sh.rows[i].name, REGULAR, 13.5, ink(FAINT), 144.0) }
+            v.col("n", ui.Box { w: pt(w - 150.0) }) { v => for k in 0..names.len() { if k < 6 { v.col_ix(k, ui.Box { w: pt(w - 150.0), h: pt(20.0) }) { v => line(mut v, "t", if k == 5 && names.len() > 6 { "and ${names.len() - 5} more" } else { names[k].trim().clone() }, REGULAR, 13.5, ink(TEXT), w - 156.0) } } } }
+        }
+        left -= names.len().to_i64()
+    }
+    button_row(mut v, s, w, "", true, false)
+}
+
+/// The first row of a list of `n` shown `tall` at a time, so the row `at` is in view.
+priv fn from_row(at: u64, n: u64, tall: u64) -> u64 { if n <= tall { 0 } else if at + 2 < tall { 0 } else { min_u(at + 2 - tall, n - tall) } }
+
+priv fn add_view(mut v: ui.View<Msg>, s: State, w: f32) {
+    let row = v.style(ui.Style { overlay: true, radius: 9.0, hover_bg: .Some(glass(0.1)) })
+    v.row("new", ui.Box { w: pt(w), h: pt(46.0), align: .Center, style: row }) { v => glyph(mut v, "i", I_ADD, 46.0, 18.0, ink(TEXT)); line(mut v, "t", "New playlist", SEMI, 14.5, ink(TEXT), w - 60.0) }
+    v.on_click(.NewList { tracks: s.sheet.tracks.clone() })
+    v.spacer("g", .Fill, pt(8.0))
+    box_field(mut v, "find", I_SEARCH, "Search your playlists", s.sheet.find, w) { move t => .SheetFind { text: move t } }
+    v.spacer("g2", .Fill, pt(8.0))
+    let lists = s.lists_to_add()
+    let tall = between((s.h - 330.0) / 50.0, 2.0, 7.0).to_u64()
+    let first = from_row(s.sheet.at, lists.len(), tall)
+    v.col("lists", ui.Box { w: pt(w), h: pt(min_u(tall, if lists.len() == 0 { 1 } else { lists.len() }).to_f32() * 50.0) }) { v =>
+        if lists.len() == 0 { line(mut v, "none", "No results", REGULAR, 14.0, ink(DIM), w) }
+        for i in first..min_u(first + tall, lists.len()) {
+            let c = lists[i]
+            let on = s.sheet.ticks.contains(c.id)
+            let st = v.style(ui.Style { overlay: true, radius: 9.0, bg: if i == s.sheet.at { .Some(glass(0.08)) } else { .None }, hover_bg: .Some(glass(0.12)) })
+            v.row("l:${c.id}", ui.Box { w: pt(w), h: pt(50.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { v =>
+                cover(mut v, s, "p", c.thumb, 36.0, 5.0)
+                line(mut v, "t", c.title, MEDIUM, 14.5, ink(TEXT), w - 100.0)
+                v.space()
+                if on { glyph(mut v, "on", I_CHECK, 24.0, 17.0, ink(s.accent)) }
+            }
+            v.on_click(.TickList { list: c.id.clone(), name: c.title.clone() })
+        }
+    }
+    button_row(mut v, s, w, "", true, false)
+}
+
+priv fn palette_view(mut v: ui.View<Msg>, s: State, w: f32) {
+    box_field(mut v, "find", I_SEARCH, "Search pages, playlists and actions", s.sheet.find, w) { move t => .SheetFind { text: move t } }
+    v.spacer("g", .Fill, pt(6.0))
+    let all = palette(s)
+    let tall = between((s.h * 0.88 - 90.0) / 40.0, 3.0, 10.0).to_u64()
+    let first = from_row(s.sheet.at, all.len(), tall)
+    v.col("all", ui.Box { w: pt(w), h: pt(min_u(tall, all.len()).to_f32() * 40.0) }) { v =>
+        for i in first..min_u(first + tall, all.len()) {
+            let e = all[i]
+            let st = v.style(ui.Style { overlay: true, radius: 9.0, bg: if i == s.sheet.at { .Some(glass(0.1)) } else { .None }, hover_bg: .Some(glass(0.1)) })
+            v.row("e:${e.group}:${e.label}", ui.Box { w: pt(w), h: pt(40.0), align: .Center, style: st }) { v =>
+                glyph(mut v, "i", e.icon, 42.0, 17.0, ink(DIM))
+                line(mut v, "t", e.label, REGULAR, 14.5, ink(TEXT), w - 200.0)
+                v.space()
+                let new_group = i == first || all[i - 1].group != e.group
+                line(mut v, "d", if e.detail.len() > 0 { e.detail } else if new_group { e.group } else { "" }, REGULAR, 12.5, ink(FAINT), 100.0)
+            }
+            v.on_click(.SheetRun { at: i })
+        }
+    }
+}
+
+/// Under the search box: past searches, what's typed so far leads to, and likely songs.
+fn suggest_view(mut v: ui.View<Msg>, s: State) {
+    if !s.suggest || s.now || s.words.len() + s.hits.len() == 0 { return }
+    let main = s.w - s.side_w - s.queue_w
+    let w = between(main - 240.0, 120.0, 560.0)
+    let x = s.side_w + PAD + 120.0
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    let card = v.style(ui.Style { overlay: true, bg: .Some(ink(MENU)), radius: 16.0, border_w: 1.0, border: .Some(glass(0.08)), pad: ui.Insets.all(6.0), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.5, fade_enter: true, fade_exit: true, enter_dy: -6.0 })
+    v.col("suggest", ui.Box { w: pt(s.w), h: pt(s.h) }) { v =>
+        v.spacer("top", .Fill, pt(TOP_H))
+        v.stack("rest", ui.Box { w: pt(s.w), h: pt(s.h - TOP_H) }) { v =>
+            v.rect("out", ui.Box { w: pt(s.w), h: pt(s.h - TOP_H), style: over })
+            v.on_click(.SuggestOff)
+            v.row("at", ui.Box { w: pt(s.w), pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                v.col("card", ui.Box { w: pt(w), style: card }) { v =>
+                    for i in 0..s.words.len() {
+                        let past = s.words[i].id.len() > 0
+                        let st = v.style(ui.Style { overlay: true, radius: 9.0, bg: if s.suggest_at == i + 1 { .Some(glass(0.1)) } else { .None }, hover_bg: .Some(glass(0.1)) })
+                        v.row_at("w", i, ui.Box { w: pt(w - 12.0), h: pt(38.0), align: .Center, style: st }) { v =>
+                            glyph(mut v, "i", if past { I_HISTORY } else { I_SEARCH }, 40.0, 16.0, ink(DIM))
+                            line(mut v, "t", s.words[i].name, REGULAR, 14.5, ink(TEXT), w - 100.0)
+                            v.space()
+                            if past { button(mut v, "x", I_X, 30.0, 14.0, ink(DIM), .Forget { at: i }) }
+                        }
+                        v.on_click(.SearchFor { text: s.words[i].name.clone() })
+                    }
+                    for i in 0..s.hits.len() {
+                        let c = s.hits[i]
+                        let st = v.style(ui.Style { overlay: true, radius: 9.0, bg: if s.suggest_at == s.words.len() + i + 1 { .Some(glass(0.1)) } else { .None }, hover_bg: .Some(glass(0.1)) })
+                        v.row_at("h", i, ui.Box { w: pt(w - 12.0), h: pt(52.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { v =>
+                            cover(mut v, s, "p", c.thumb, 38.0, if c.kind is .Artist { 19.0 } else { 5.0 })
+                            v.col("n", ui.Box { w: pt(w - 90.0) }) { v =>
+                                line(mut v, "t", c.title, SEMI, 14.0, ink(TEXT), w - 90.0)
+                                line(mut v, "s", c.subtitle, REGULAR, 12.5, ink(DIM), w - 90.0)
+                            }
+                        }
+                        v.on_click(.Hit { at: i })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The songs picked, and what can be done with them all.
+fn picked_view(mut v: ui.View<Msg>, s: State) {
+    let n = s.picked.len()
+    let up = v.spring("picked", if n > 0 { 1.0 } else { 0.0 }, motion.SETTLE)
+    if up < 0.02 || n == 0 { return }
+    let bar = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(MENU)), corners: .Capsule, border_w: 1.0, border: .Some(glass(0.1)), pad: ui.Insets { left: 20.0, top: 0.0, right: 8.0, bottom: 0.0 }, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.5, opacity: up })
+    let main = s.w - s.side_w - s.queue_w
+    v.col("picked", ui.Box { w: pt(s.w), h: pt(s.h - BAR_H), justify: .End, pad: ui.Insets { left: s.side_w, top: 0.0, right: 0.0, bottom: 4.0 + 12.0 * up } }) { v =>
+        v.row("mid", ui.Box { w: pt(main), justify: .Center }) { v =>
+            v.row("bar", ui.Box { w: .Hug, h: pt(50.0), align: .Center, gap: 2.0, style: bar }) { v =>
+                line(mut v, "n", if n == 1 { "1 selected" } else { "$n selected" }, SEMI, 14.0, ink(TEXT), 96.0)
+                button(mut v, "play", I_PLAY, 38.0, 18.0, ink(TEXT), .PicksDo { what: "play" })
+                button(mut v, "next", I_NEXT, 38.0, 18.0, ink(TEXT), .PicksDo { what: "next" })
+                button(mut v, "queue", I_QUEUE, 38.0, 18.0, ink(TEXT), .PicksDo { what: "queue" })
+                button(mut v, "add", I_ADD, 38.0, 18.0, ink(TEXT), .PicksDo { what: "add" })
+                button(mut v, "like", I_HEART, 38.0, 18.0, ink(TEXT), .PicksDo { what: "like" })
+                if s.owned() { button(mut v, "out", I_TRASH, 38.0, 17.0, ink(TEXT), .PicksDo { what: "remove" }) }
+                button(mut v, "all", I_CHECKS, 38.0, 18.0, ink(TEXT), .PicksDo { what: "all" })
+                button(mut v, "x", I_X, 38.0, 18.0, ink(DIM), .PicksDo { what: "none" })
+            }
+        }
+    }
+}
+
+/// Songs held by the pointer.
+fn lift_view(mut v: ui.View<Msg>, s: State) {
+    let .Some(l) = s.lift else { return }
+    let w: f32 = 280.0
+    let t = l.tracks[0]
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ink(MENU)), radius: 10.0, border_w: 1.0, border: .Some(if l.over.len() > 0 { ink(s.accent) } else { glass(0.1) }), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5, opacity: 0.96 })
+    v.col("lift", ui.Box { w: pt(s.w), h: pt(s.h), pad: ui.Insets { left: between(l.x + 10.0, 0.0, s.w - w), top: between(l.y - 27.0, 0.0, s.h - 54.0), right: 0.0, bottom: 0.0 } }) { v =>
+        v.row("g", ui.Box { w: pt(w), h: pt(54.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { v =>
+            cover(mut v, s, "p", t.thumb, 38.0, 5.0)
+            v.col("n", ui.Box { w: pt(w - 80.0) }) { v =>
+                line(mut v, "t", if l.tracks.len() > 1 { "${l.tracks.len()} songs" } else { t.title.clone() }, SEMI, 14.0, ink(TEXT), w - 80.0)
+                line(mut v, "a", if l.over.starts_with("list:") { "Add to ${s.list_name(key_id(l.over))}" } else { t.artist_line() }, REGULAR, 12.5, ink(DIM), w - 80.0)
+            }
+        }
+    }
+}

@@ -15,7 +15,8 @@ enum RowKind {
     Grid { shelf: u64, row: u64 }
     /// A row of songs side by side, from a shelf.
     Songs { shelf: u64, row: u64 }
-    Song { ix: u64 }
+    /// A song of the page, by its place in the list, and in the order shown.
+    Song { ix: u64, n: u64 }
     ChartHead
     /// The world's chart, under the country's when there's no room beside it.
     ChartHead2
@@ -110,7 +111,9 @@ fn page_rows(s: State, z: Sizes) -> Vec<Row> {
             add(mut out, mut y, .Gap, 16.0)
         }
     }
-    for i in 0..p.tracks.len() { add(mut out, mut y, .Song { ix: i }, SONG_H) }
+    if s.shown.on { for n in 0..s.shown.rows.len() { add(mut out, mut y, .Song { ix: s.shown.rows[n], n }, SONG_H) } }
+    else { for i in 0..p.tracks.len() { add(mut out, mut y, .Song { ix: i, n: i }, SONG_H) } }
+    if s.shown.on && s.shown.rows.len() == 0 { add(mut out, mut y, .Note, 80.0) }
     for i in 0..p.shelves.len() {
         if i == skip { continue }
         let sh = p.shelves[i]
@@ -147,7 +150,7 @@ fn seen(rows: Vec<Row>, y: f32, h: f32) -> (u64, u64) {
     (first, end)
 }
 
-fn State.room(s: State) -> f32 { max0(s.w - (if s.rail { RAIL_W } else { SIDE_W }) - (if s.queue_open { QUEUE_W } else { 0.0 }) - PAD - EDGE) }
+fn State.room(s: State) -> f32 { max0(s.w - s.side_goal() - (if s.queue_open { s.queue_set } else { 0.0 }) - PAD - EDGE) }
 fn State.tall(s: State) -> f32 { max0(s.h - TOP_H - BAR_H) }
 
 fn page_view(mut v: ui.View<Msg>, s: State, w: f32) {
@@ -165,7 +168,8 @@ fn page_view(mut v: ui.View<Msg>, s: State, w: f32) {
         v.list("list:${s.page}", ui.Box { w: pt(w), h: pt(h), style: enter }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: rows.len() }) { v =>
             for i in first..end {
                 let r = rows[i]
-                v.row_ix(i, ui.Box { w: pt(w), h: pt(r.h), pad: ui.Insets { left: PAD, top: 0.0, right: EDGE, bottom: 0.0 } }) { v => row_view(mut v, s, z, r) }
+                let (up, held): (f32, bool) = if r.kind is .Song { ix, n } { lift_gap(mut v, s, "page", n, ix) } else { (0.0, false) }
+                v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { r.h + up }), pad: ui.Insets { left: PAD, top: up, right: EDGE, bottom: 0.0 } }) { v => let st = held_style(mut v, held); v.col("h", ui.Box { style: st }) { v => row_view(mut v, s, z, r) } }
             }
         }
         if most > 0.0 {
@@ -187,7 +191,10 @@ fn heading(n: u32) -> str { match n { 0 => "Library", 1 => "History", 2 => "Expl
 fn row_view(mut v: ui.View<Msg>, s: State, z: Sizes, r: Row) {
     match r.kind {
         .Gap => {}
-        .Heading { n } => v.col("h", ui.Box { h: pt(r.h), justify: .Center }) { v => line(mut v, "t", heading(n), HEAVY, if n == 3 { 24.0 } else { 34.0 }, ink(TEXT), z.w) }
+        .Heading { n } => v.row("h", ui.Box { h: pt(r.h), align: .Center }) { v =>
+            line(mut v, "t", heading(n), HEAVY, if n == 3 { 24.0 } else { 34.0 }, ink(TEXT), if n == 1 { 170.0 } else { z.w })
+            if n == 1 { v.space(); find_bar(mut v, s, z.w - 180.0) }
+        }
         .Title { shelf } => shelf_title(mut v, s, z, shelf, r.h)
         .Head => page_head(mut v, s, z)
         .Tabs { n } => tabs(mut v, s, n)
@@ -195,8 +202,8 @@ fn row_view(mut v: ui.View<Msg>, s: State, z: Sizes, r: Row) {
         .Cards { shelf } => cards(mut v, s, z, shelf, s.along.get("${s.page}/$shelf") ?? 0, true)
         .Grid { shelf, row } => cards(mut v, s, z, shelf, row * z.cards, false)
         .Songs { shelf, row } => songs(mut v, s, z, shelf, row)
-        .Song { ix } => {
-            if s.pages.get_view(s.page) is .Some(p) { if ix < p.tracks.len() { track_row(mut v, s, "s", p.tracks[ix], z.w, .PlaySong { shelf: -1, ix }, RowAs { numbered: s.page.starts_with("album"), ix }) } }
+        .Song { ix, .. } => {
+            if s.pages.get_view(s.page) is .Some(p) { if ix < p.tracks.len() { track_row(mut v, s, "s", p.tracks[ix], z.w, .PlaySong { shelf: -1, ix }, RowAs { numbered: s.page.starts_with("album"), ix, paged: true }) } }
         }
         .ChartHead => chart_head(mut v, s, z)
         .ChartHead2 => chart_title(mut v, s, "w", "Top Global", false, z.w)
@@ -204,7 +211,7 @@ fn row_view(mut v: ui.View<Msg>, s: State, z: Sizes, r: Row) {
         .Setting { n } => setting(mut v, s, z, n)
         .Wait { n } => wait_row(mut v, n)
         .Note => {
-            let why = s.failed.get(s.page) ?? (if s.page.starts_with("search") { "Nothing found." } else { "Nothing here yet." })
+            let why = s.failed.get(s.page) ?? (if s.shown.on || s.page.starts_with("search") { "Nothing found." } else { "Nothing here yet." })
             v.col("n", ui.Box { h: pt(r.h), justify: .Center }) { v => line(mut v, "t", why, MEDIUM, 14.0, ink(DIM), z.w) }
         }
     }
@@ -270,8 +277,9 @@ fn card(mut v: ui.View<Msg>, s: State, c: Card, shelf: u64, ix: u64, side: f32, 
     v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: card_menu(c, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(.Scroll { dy, t: e.time_ns }), _ => .Pass } }
 }
 
-fn card_menu(c: Card, x: f32, y: f32) -> Menu { Menu { x, y, track: c.track.clone(), card: c.clone(), song: c.kind is .Song, dial: c.dial, lists: false } }
-fn track_menu(t: Track, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: Card { id: t.id.clone(), title: t.title.clone() }, song: true, dial: true, lists: false } }
+fn card_menu(c: Card, x: f32, y: f32) -> Menu { Menu { x, y, track: c.track.clone(), card: c.clone(), song: c.kind is .Song, dial: c.dial } }
+fn track_menu(t: Track, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: Card { id: t.id.clone(), title: t.title.clone() }, song: true, dial: true } }
+priv fn row_menu(t: Track, as_: RowAs, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: Card { id: t.id.clone(), title: t.title.clone() }, song: true, dial: true, place: if as_.queued { "queue" } else if as_.paged { "page" } else { "" }, row: as_.ix } }
 
 fn songs(mut v: ui.View<Msg>, s: State, z: Sizes, shelf: u64, row: u64) {
     let .Some(p) = s.pages.get_view(s.page) else { return }
@@ -288,7 +296,7 @@ fn songs(mut v: ui.View<Msg>, s: State, z: Sizes, shelf: u64, row: u64) {
 
 /// What a song's row is part of.
 @derive(Copy)
-struct RowAs { rank: u64 = 0, numbered: bool = false, queued: bool = false, ix: u64 = 0 }
+struct RowAs { rank: u64 = 0, numbered: bool = false, queued: bool = false, paged: bool = false, ix: u64 = 0 }
 
 /// A song: cover, name, artists, then what room allows.
 fn track_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move msg: Msg, as_: RowAs) {
@@ -305,7 +313,8 @@ fn track_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move msg
 priv fn song_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move msg: Msg, as_: RowAs) {
     let here = if as_.queued { as_.ix == s.at } else { t.id.len() > 0 && t.id == s.playing_id() }
     let liked = s.likes(t.id)
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(glass(if here { 0.07 } else { 0.0 })), hover_bg: .Some(glass(if here { 0.12 } else { 0.07 })) })
+    let picked = as_.paged && s.picked.len() > 0 && s.picked.contains(as_.ix)
+    let st = v.style(ui.Style { radius: 8.0, bg: if picked { .Some(glass(0.16)) } else if here { .Some(glass(0.07)) } else { .None }, hover_bg: .Some(glass(if picked { 0.2 } else if here { 0.12 } else { 0.07 })) })
     let faded = v.style(ui.Style { opacity: if liked && !as_.queued { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
     let lead: f32 = if as_.numbered { 46.0 } else { 64.0 }
     // The text's room, before the heart, the time and the menu.
@@ -322,6 +331,7 @@ priv fn song_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move
                 let veil = v.style(ui.Style { bg: .Some(shade(if here { 0.45 } else { 0.5 })), radius: 5.0, opacity: if here { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
                 v.stack("art", ui.Box { w: pt(40.0), h: pt(40.0) }) { v =>
                     cover(mut v, s, "p", t.thumb, 40.0, 5.0)
+                    if picked { let on = v.style(ui.Style { bg: .Some(ink(s.accent)), radius: 5.0 }); v.row("tick", ui.Box { w: pt(40.0), h: pt(40.0), align: .Center, justify: .Center, style: on }) { v => glyph(mut v, "i", I_CHECK, 40.0, 20.0, glass(1.0)) }; return }
                     v.row("over", ui.Box { w: pt(40.0), h: pt(40.0), align: .Center, justify: .Center, style: veil }) { v => if here { bars(mut v, s, 20.0, glass(1.0)) } else { play_mark(mut v, "m", 40.0, 14.0, false, glass(1.0), ui.StyleId.none()) } }
                 }
             }
@@ -351,10 +361,21 @@ priv fn song_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move
             let more = v.style(ui.Style { font: font(ICONS, 18.0), color: .Some(ink(DIM)), hover_color: .Some(ink(TEXT)), inherit_hover: true })
             let more_bg = v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass(0.16)) })
             v.row("more", ui.Box { w: pt(30.0), h: pt(30.0), align: .Center, justify: .Center, style: more_bg }) { v => v.text("i", I_MORE, more) }
-            v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuAt { menu: track_menu(t, e.rect.x + e.rect.w - 260.0, e.rect.y + e.rect.h + 4.0) }), .Wheel { dy, .. } => .Send(if as_.queued { .QueueScroll { dy, t: e.time_ns } } else { .Scroll { dy, t: e.time_ns } }), _ => .Pass } }
+            v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuAt { menu: row_menu(t, as_, e.rect.x + e.rect.w - 260.0, e.rect.y + e.rect.h + 4.0) }), .Wheel { dy, .. } => .Send(if as_.queued { .QueueScroll { dy, t: e.time_ns } } else { .Scroll { dy, t: e.time_ns } }), _ => .Pass } }
         }
-        v.on_click(move msg)
-        v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: track_menu(t, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(if as_.queued { .QueueScroll { dy, t: e.time_ns } } else { .Scroll { dy, t: e.time_ns } }), _ => .Pass } }
+        if as_.queued || as_.paged {
+            // A drag takes the row's click with it, so letting go in place is the click.
+            v.on_drag { e =>
+                match e.kind {
+                    .Move => if s.lift is .Some(_) || e.dx * e.dx + e.dy * e.dy > 64.0 { .Some(.Lift { place: if as_.queued { "queue" } else { "page" }, row: as_.ix, x: e.x, y: e.y }) } else { .None }
+                    .End => if s.lift is .Some(_) { .Some(.LiftDrop) } else { .Some(msg.clone()) }
+                    .Cancel => .Some(.Escape)
+                    _ => .None
+                }
+            }
+        }
+        v.on_click(msg.clone())
+        v.on_input { move e => match e.kind { .Down { button: .Left, .. } => if as_.paged && (e.mods.cmd || e.mods.shift) { .Send(.Pick { ix: as_.ix, reach: e.mods.shift }) } else { .Pass }, .Down { button: .Right, .. } => .Send(.MenuAt { menu: row_menu(t, as_, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(if as_.queued { .QueueScroll { dy, t: e.time_ns } } else { .Scroll { dy, t: e.time_ns } }), _ => .Pass } }
     }
 }
 
@@ -488,11 +509,18 @@ fn page_head(mut v: ui.View<Msg>, s: State, z: Sizes) {
             line(mut v, "t", if s.page == "liked" { "Liked songs" } else { p.title.clone() }, HEAVY, 30.0, ink(TEXT), w)
             if p.subtitle.len() > 0 { line(mut v, "s", p.subtitle, MEDIUM, 14.0, ink(DIM), w) }
             v.spacer("g", .Fill, pt(6.0))
-            if p.tracks.len() > 0 {
-                v.row("b", ui.Box { gap: 10.0 }) { v =>
+            v.row("b", ui.Box { w: pt(w), gap: 10.0, align: .Center }) { v =>
+                if p.tracks.len() > 0 {
                     big_button(mut v, "play", "", "Play", true, .PlayAll { shuffle: false })
                     big_button(mut v, "mix", I_SHUFFLE, "Shuffle", false, .PlayAll { shuffle: true })
                 }
+                if artist && p.channel.len() > 0 { big_button(mut v, "sub", if p.subscribed { I_CHECK } else { "" }, if p.subscribed { "Subscribed" } else { "Subscribe" }, false, .Keep { on: !p.subscribed }) }
+                if !artist && !p.owned && s.page != "liked" && p.list.len() > 0 { let on = s.keeps(s.page); big_button(mut v, "keep", if on { I_CHECK } else { I_ADD }, if on { "Saved" } else { "Save" }, false, .Keep { on: !on }) }
+                let dots = v.style(ui.Style { corners: .Circle, bg: .Some(glass(0.1)), hover_bg: .Some(glass(0.17)) })
+                v.row("dots", ui.Box { w: pt(40.0), h: pt(40.0), style: dots }) { v => glyph(mut v, "i", I_MORE, 40.0, 18.0, ink(TEXT)) }
+                v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuAt { menu: Menu { x: e.rect.x, y: e.rect.y + 44.0, kind: "list" } }), _ => .Pass } }
+                v.space()
+                if findable(s.page) { find_bar(mut v, s, w - (if p.owned || s.page == "liked" { 300.0 } else { 420.0 })) }
             }
         }
     }
@@ -502,7 +530,9 @@ fn big_button(mut v: ui.View<Msg>, key: str, icon: str, label: str, full: bool, 
     let fg = if full { ink(BG) } else { ink(TEXT) }
     let st = v.style(ui.Style { corners: .Capsule, pad: ui.Insets.xy(18.0, 0.0), bg: .Some(if full { ink(TEXT) } else { glass(0.1) }), hover_bg: .Some(if full { ui.Color.from_rgb(0xFFFFFF, 1.0) } else { glass(0.17) }) })
     let text = v.style(ui.Style { font: font(SEMI, 14.0), color: .Some(fg) })
-    v.row(key, ui.Box { w: .Hug, h: pt(40.0), align: .Center, gap: 8.0, style: st }) { v =>
+    // A set width, as a tight row would otherwise break the label over two lines.
+    let wide = v.measure_text(label, font(SEMI, 14.0)) + 64.0
+    v.row(key, ui.Box { w: pt(wide), h: pt(40.0), align: .Center, gap: 8.0, style: st }) { v =>
         if icon.len() > 0 { glyph(mut v, "i", icon, 18.0, 16.0, fg) } else { play_mark(mut v, "i", 18.0, 14.0, false, fg, ui.StyleId.none()) }
         v.text("t", label, text)
     }
@@ -565,10 +595,53 @@ fn dial(mut v: ui.View<Msg>, s: State, c: Card, n: u64, z: Sizes, settle: ui.Sty
         let over = (if rw >= 1.0 { z.dials } else { 0 }) + between(col, 0.0, z.dials.to_f32() - 0.01).to_u64()
         match e.kind {
             .Move => if far { .Some(.DialDrag { n, x: e.x, y: e.y, over: if over < shown { over } else { n } }) } else { .None }
-            .End => .Some(.DialDrop)
+            // The drag took the click with it: letting go in place is the click.
+            .End => if s.drag is .Some(_) { .Some(.DialDrop) } else { .Some(.Dial { n }) }
             .Cancel => .Some(.Escape)
             _ => .None
         }
     }
     v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.MenuAt { menu: card_menu(c, e.rect.x + e.x, e.rect.y + e.y) }), .Wheel { dy, .. } => .Send(.Scroll { dy, t: e.time_ns }), _ => .Pass } }
 }
+
+/// Looks through a long list, and sorts it.
+priv fn find_bar(mut v: ui.View<Msg>, s: State, room: f32) {
+    let .Some(p) = s.pages.get_view(s.page) else { return }
+    let find = if s.find_on == s.page { s.find } else { "" }
+    if room < 40.0 || (p.tracks.len() < 12 && find.len() == 0) { return }
+    let w = between(room - 50.0, 0.0, 230.0)
+    let bg = v.style(ui.Style { bg: .Some(glass(0.09)), hover_bg: .Some(glass(0.12)), corners: .Capsule, pad: ui.Insets.xy(13.0, 0.0) })
+    let st = v.style(ui.Style { font: font(face_for(find, REGULAR), 14.0), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
+    let sorted = s.sort_of(s.page).len() > 0
+    let round = v.style(ui.Style { corners: .Circle, bg: .Some(glass(if sorted { 0.2 } else { 0.09 })), hover_bg: .Some(glass(0.17)) })
+    // Short of room, only the sorting stays.
+    if w >= 80.0 {
+        v.row("find", ui.Box { w: pt(w), h: pt(38.0), align: .Center, gap: 8.0, style: bg }) { v =>
+            glyph(mut v, "i", I_SEARCH, 16.0, 15.0, ink(DIM))
+            v.field("q", if w < 170.0 { "Find" } else { "Find in this list" }, find, ui.FieldSpec { w: pt(w - (if find.len() > 0 { 82.0 } else { 52.0 })), h: pt(22.0), style: st }) { move t => .Find { text: move t } }
+            v.on_key(.Escape, ui.Mods {}, .Find { text: "" })
+            if find.len() > 0 { button(mut v, "x", I_X, 26.0, 14.0, ink(DIM), .Find { text: "" }) }
+        }
+        v.spacer("fg", pt(8.0), pt(1.0))
+    }
+    v.row("sort", ui.Box { w: pt(38.0), h: pt(38.0), style: round }) { v => glyph(mut v, "i", I_SORT, 38.0, 17.0, ink(if sorted { TEXT } else { DIM })) }
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuAt { menu: Menu { x: e.rect.x + e.rect.w - 260.0, y: e.rect.y + 42.0, kind: "sort" } }), _ => .Pass } }
+}
+
+/// While a song is dragged over its list, the rows make room where it would land: the space
+/// over row `n`, and whether the row is the one held.
+fn lift_gap(mut v: ui.View<Msg>, s: State, place: str, n: u64, ix: u64) -> (f32, bool) {
+    let .Some(l) = s.lift else { return (0.0, false) }
+    let tall = if place == "queue" { QUEUE_ROW } else { SONG_H }
+    let ours = l.place == place && l.rows.len() == 1 && (place == "queue" || s.orderable())
+    let held = ours && l.rows[0] == ix
+    // Over nothing, a gap stays where the song came from.
+    let at = if l.over == place { l.gap } else if ours { l.rows[0] } else { 1000000 }
+    // The held row takes no room itself, so a gap either side of it is the same place.
+    let here = at == n || (ours && at == l.rows[0] + 1 && held)
+    let not = ours && at == l.rows[0] + 1 && n == at
+    (v.spring("gap$place$n:${s.lifts}", if here && !not { tall } else { 0.0 }, motion.REFLOW), held)
+}
+
+/// The row being dragged stays, unseen: the drag belongs to it, and would end with it.
+fn held_style(mut v: ui.View<Msg>, held: bool) -> ui.StyleId { if held { v.style(ui.Style { opacity: 0.0 }) } else { ui.StyleId.none() } }
