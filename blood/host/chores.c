@@ -133,11 +133,11 @@ static void tell_of(char *song) { // title, artist and cover address, split by \
     body[o] = 0;
     sd_bus_message *m = NULL, *r = NULL;
     if (sd_bus_message_new_method_call(bus, &m, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify") < 0) return;
-    sd_bus_message_append(m, "susssas", "YT Music", last, "ytm-blood", title ? title : "", body, 0);
+    sd_bus_message_append(m, "susssas", "ytm", last, "ytm", title ? title : "", body, 0);
     sd_bus_message_open_container(m, 'a', "{sv}");
     sd_bus_message_append(m, "{sv}", "suppress-sound", "b", 1);
     sd_bus_message_append(m, "{sv}", "urgency", "y", 0);
-    sd_bus_message_append(m, "{sv}", "desktop-entry", "s", "ytm-blood");
+    sd_bus_message_append(m, "{sv}", "desktop-entry", "s", "ytm");
     if (*file) sd_bus_message_append(m, "{sv}", "image-path", "s", file);
     sd_bus_message_close_container(m);
     sd_bus_message_append(m, "i", -1);
@@ -255,10 +255,10 @@ void ytmh_window_small(uint32_t on, uint32_t w, uint32_t h) {
     if (!getenv("HYPRLAND_INSTANCE_SIGNATURE") || getenv("YTM_NO_DESKTOP")) return;
     // Whether it floated before, from its line in the list of windows.
     static int floated;
-#define MINE "window = \"class:^(ytm-blood)$\""
+#define MINE "window = \"class:^(ytm)$\""
     char s[256];
     if (on) {
-        FILE *f = popen("hyprctl clients -j | tr -d '\\n' | grep -o '\"floating\": [a-z]*[^{]*\"class\": \"ytm-blood\"' | tail -n 1", "r");
+        FILE *f = popen("hyprctl clients -j | tr -d '\\n' | grep -o '\"floating\": [a-z]*[^{]*\"class\": \"ytm\"' | tail -n 1", "r");
         *s = 0;
         if (f) { if (!fgets(s, sizeof s, f)) *s = 0; pclose(f); }
         floated = !strncmp(s, "\"floating\": true", 16);

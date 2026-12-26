@@ -4,7 +4,7 @@ namespace ytm
 @derive(Copy, Eq, Show)
 enum Win { Main }
 
-priv const TITLE: str = "YTM Blood"
+priv const TITLE: str = "ytm"
 
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
     sh.window_with(.Main, TITLE, ui.app.WindowSpec {
@@ -443,7 +443,7 @@ priv fn font_file(name: str, weights: [str]) -> str needs { Host } {
 }
 
 fn fonts(mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost, std.sys.Env } {
-    let dir = std.os.env("YTM_FONTS") ?? "${std.os.env("HOME") ?? ""}/.local/lib/ytm-blood/fonts"
+    let dir = std.os.env("YTM_FONTS") ?? "${std.os.env("HOME") ?? ""}/.local/lib/ytm/fonts"
     let set = ui.app.FontSet.new()
     set.add(REGULAR, "$dir/Inter-Regular.ttf")
     set.add(MEDIUM, "$dir/Inter-Medium.ttf")
@@ -564,7 +564,7 @@ pub fn ytm.main() {
             fonts(mut r)
             let s = load_state()
             if offscreen { s.w = (std.num.parse_u64(std.os.env("YTM_W") ?? "") ?? 1280).to_f32(); s.h = (std.num.parse_u64(std.os.env("YTM_H") ?? "") ?? 800).to_f32() }
-            // `ytm-blood ADDRESS` opens on it.
+            // `ytm ADDRESS` opens on it.
             if !offscreen && script.len() > 0 { let g = link_in(script[0]); match g { .Song { id, list, at } => s.asks.push(.Link { id: id.clone(), list: list.clone(), at }), .Page { key } => s.go(key), .Unknown { url } => s.asks.push(.Resolve { url: url.clone() }), .Nothing => {} } }
             let l = Loop { names: Map.new<u64, str>() }
             let fd = Host.wake_fd()

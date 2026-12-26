@@ -11,7 +11,7 @@ pub struct Meanings { id: str = "", source: str = "", lang: str = "", to: str = 
 
 priv const LYRICS_API: str = "https://lyrics.api.dacubeking.com/"
 priv const UNISON: str = "https://unison.betterlyrics.org/"
-priv const ASKER: str = "User-Agent: ytm-blood\n"
+priv const ASKER: str = "User-Agent: ytm\n"
 const LYRICS_DAYS: i64 = 14
 const NO_LYRICS_DAYS: i64 = 3
 

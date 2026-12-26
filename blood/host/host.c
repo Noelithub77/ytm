@@ -27,10 +27,10 @@ char *host_dup(const uint8_t *s, size_t n) {
 const char *host_data_dir(void) {
     static char dir[PATH_MAX];
     if (!dir[0]) {
-        const char *own = getenv("YTM_BLOOD_DATA_DIR"), *x = getenv("XDG_DATA_HOME");
+        const char *own = getenv("YTM_HOME"), *x = getenv("XDG_DATA_HOME");
         if (own && *own) snprintf(dir, sizeof dir, "%s", own);
-        else if (x && *x) snprintf(dir, sizeof dir, "%s/ytm-blood", x);
-        else snprintf(dir, sizeof dir, "%s/.local/share/ytm-blood", getenv("HOME"));
+        else if (x && *x) snprintf(dir, sizeof dir, "%s/ytm", x);
+        else snprintf(dir, sizeof dir, "%s/.local/share/ytm", getenv("HOME"));
         mkdir(dir, 0700);
     }
     return dir;

@@ -56,8 +56,8 @@ static int item_get(sd_bus *b, const char *path, const char *iface, const char *
     (void)b; (void)path; (void)iface; (void)u; (void)e;
     if (!strcmp(p, "ItemIsMenu")) return sd_bus_message_append(r, "b", 0);
     if (!strcmp(p, "Menu")) return sd_bus_message_append(r, "o", "/MenuBar");
-    if (!strcmp(p, "ToolTip")) { Entry s = entry(SONG); return sd_bus_message_append(r, "(sa(iiay)ss)", "", 0, "YT Music", s.label); }
-    return sd_bus_message_append(r, "s", !strcmp(p, "Category") ? "ApplicationStatus" : !strcmp(p, "Id") ? "ytm-blood" : !strcmp(p, "Title") ? "YT Music" : !strcmp(p, "Status") ? "Active" : !strcmp(p, "IconName") ? icon : "");
+    if (!strcmp(p, "ToolTip")) { Entry s = entry(SONG); return sd_bus_message_append(r, "(sa(iiay)ss)", "", 0, "ytm", s.label); }
+    return sd_bus_message_append(r, "s", !strcmp(p, "Category") ? "ApplicationStatus" : !strcmp(p, "Id") ? "ytm" : !strcmp(p, "Title") ? "ytm" : !strcmp(p, "Status") ? "Active" : !strcmp(p, "IconName") ? icon : "");
 }
 static int item_call(sd_bus_message *m, void *u, sd_bus_error *e) {
     (void)u; (void)e;

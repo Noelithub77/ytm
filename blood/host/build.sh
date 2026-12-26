@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds libytmhost.so. Only needed when a file here changes; `./ops blood` calls it then.
+# Builds libytmhost.so. Only needed when a file here changes; `./ops deploy` calls it then.
 set -e
 cd "$(dirname "$0")"
-out="${1:-$HOME/.local/lib/ytm-blood}"
+out="${1:-$HOME/.local/lib/ytm}"
 mkdir -p "$out"
 new="$out/libytmhost.so"
 if [ -z "$(find . -name '*.[ch]' -newer "$new" 2>/dev/null)" ] && [ -f "$new" ]; then exit 0; fi

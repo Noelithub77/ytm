@@ -158,7 +158,7 @@ static int open_player(int i, const char *self) {
     snprintf(af, sizeof af, "lavfi=[aformat=sample_fmts=fltp:channel_layouts=stereo,ladspa=file=%s:plugin=deck%d]", self, i);
     static const char *const OPTIONS[][2] = {
         { "vid", "no" }, { "idle", "yes" }, { "gapless-audio", "yes" }, { "prefetch-playlist", "yes" },
-        { "audio-client-name", "YT Music" }, { "cache", "yes" }, { "demuxer-max-bytes", "24MiB" },
+        { "audio-client-name", "ytm" }, { "cache", "yes" }, { "demuxer-max-bytes", "24MiB" },
         { "demuxer-max-back-bytes", "8MiB" }, { "ytdl", "yes" }, { "ytdl-format", "bestaudio" },
         { "input-default-bindings", "no" },
     };

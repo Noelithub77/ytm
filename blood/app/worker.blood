@@ -426,7 +426,7 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
             // Asked for by the start of the id's hash, so the server never learns which song plays.
             let b = Vec.filled<u8>(64, 0)
             let _ = Host.sha256_hex(id, mut b)
-            w.send(Sent { want: .Skips { id }, url: "https://sponsor.ajay.app/api/skipSegments/${text_of(b, 4)}?categories=%5B%22music_offtopic%22%2C%22sponsor%22%2C%22selfpromo%22%2C%22interaction%22%5D&actionType=skip", body: "", head: "User-Agent: ytm-blood\n", signed: false, tries: 1 })
+            w.send(Sent { want: .Skips { id }, url: "https://sponsor.ajay.app/api/skipSegments/${text_of(b, 4)}?categories=%5B%22music_offtopic%22%2C%22sponsor%22%2C%22selfpromo%22%2C%22interaction%22%5D&actionType=skip", body: "", head: "User-Agent: ytm\n", signed: false, tries: 1 })
         }
         .Talk { id, token, depth } => {
             if token.len() == 0 { w.call("next", "\"videoId\":${q(id)}", true, .Panels { key: "talk:$id" }) }

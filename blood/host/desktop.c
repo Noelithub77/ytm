@@ -20,7 +20,7 @@
 
 #define CLIENTS 16
 #define LINE_MAX_IN 4096
-#define NAME "org.mpris.MediaPlayer2.ytm_rs"
+#define NAME "org.mpris.MediaPlayer2.ytm"
 #define PATH "/org/mpris/MediaPlayer2"
 #define PLAYER "org.mpris.MediaPlayer2.Player"
 
@@ -141,8 +141,8 @@ static int get(sd_bus *b, const char *path, const char *iface, const char *p, sd
     (void)b; (void)path; (void)iface; (void)u; (void)e;
     int rc;
     pthread_mutex_lock(&mu);
-    if (!strcmp(p, "Identity")) rc = sd_bus_message_append(r, "s", "YT Music");
-    else if (!strcmp(p, "DesktopEntry")) rc = sd_bus_message_append(r, "s", "ytm-blood");
+    if (!strcmp(p, "Identity")) rc = sd_bus_message_append(r, "s", "ytm");
+    else if (!strcmp(p, "DesktopEntry")) rc = sd_bus_message_append(r, "s", "ytm");
     else if (!strcmp(p, "PlaybackStatus")) rc = sd_bus_message_append(r, "s", playing ? "Playing" : field[ID] && *field[ID] ? "Paused" : "Stopped");
     else if (!strcmp(p, "LoopStatus")) {
         const char *v = field[REPEAT] ? field[REPEAT] : "off";
@@ -337,7 +337,7 @@ int desktop_start(void) {
     // Test runs stay off the desktop the user is using.
     if (getenv("YTM_NO_DESKTOP")) return 0;
     const char *dir = getenv("XDG_RUNTIME_DIR");
-    if (dir && *dir && strlen(dir) < 80) snprintf(sock_path, sizeof sock_path, "%s/ytm-rs.sock", dir);
+    if (dir && *dir && strlen(dir) < 80) snprintf(sock_path, sizeof sock_path, "%s/ytm.sock", dir);
     nudge = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (sd_bus_open_user(&bus) >= 0) {
         sd_bus_add_object_vtable(bus, NULL, PATH, "org.mpris.MediaPlayer2", root_table, NULL);

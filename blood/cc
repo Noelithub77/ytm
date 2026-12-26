@@ -5,7 +5,7 @@
 # the name says it is Clang. It also trusts the headers of the
 # compiler's own prefix, and wgpu-native's are then among them.
 wgpu="$HOME/.local/wgpu-native"
-host="${YTM_HOST_LIB:-$HOME/.local/lib/ytm-blood}"
+host="${YTM_HOST_LIB:-$HOME/.local/lib/ytm}"
 libs="-lytmhost -lwgpu_native -lwayland-client -lwayland-cursor -lxkbcommon -lfreetype -lharfbuzz -lfontconfig -lxcb -lxcb-randr -lm"
 for a in "$@"; do case $a in -c|-E|-S|-fsyntax-only|--version|-v|-print-*|-dumpmachine) libs= ;; esac; done
 exec clang -DUI_LINUX_HAS_WGPU=1 -I"$wgpu/include" -L"$wgpu/lib" -L"$host" -Wl,-rpath,"$wgpu/lib" -Wl,-rpath,"$host" "$@" ${libs:+-Wl,--as-needed $libs}

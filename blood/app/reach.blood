@@ -168,7 +168,7 @@ priv const BRAINZ: str = "https://api.listenbrainz.org/1/"
 fn listens_body(all: Vec<Listen>, now: bool) -> str {
     let rows: Vec<str> = []
     for l in all {
-        let info: str = "\"media_player\":\"ytm-blood\",\"submission_client\":\"ytm-blood\",\"music_service\":\"music.youtube.com\",\"music_service_name\":\"YouTube Music\",\"origin_url\":${q("https://music.youtube.com/watch?v=${l.id}")}"
+        let info: str = "\"media_player\":\"ytm\",\"submission_client\":\"ytm\",\"music_service\":\"music.youtube.com\",\"music_service_name\":\"YouTube Music\",\"origin_url\":${q("https://music.youtube.com/watch?v=${l.id}")}"
         if l.secs > 0 { info.push(",\"duration_ms\":${l.secs.to_u64() * 1000}") }
         let meta: str = "\"artist_name\":${q(l.artist)},\"track_name\":${q(l.title)},\"additional_info\":{$info}"
         if l.album.len() > 0 { meta.push(",\"release_name\":${q(l.album)}") }
@@ -196,7 +196,7 @@ fn Worker.brainz(mut w: Worker, news: std.sync.Channel<News>) needs { Host } {
     w.brainz_token = token
     tell(news, .Brainz { name, why: "" })
 }
-priv fn brainz_head(token: str) -> str { "Authorization: Token $token\nContent-Type: application/json\nUser-Agent: ytm-blood\n" }
+priv fn brainz_head(token: str) -> str { "Authorization: Token $token\nContent-Type: application/json\nUser-Agent: ytm\n" }
 
 fn Worker.brainz_connect(mut w: Worker, token: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
     if token.len() == 0 { let _ = Host.secret_save(1, ""); let _ = Host.store_put("listens", ""); w.brainz(news); return }
