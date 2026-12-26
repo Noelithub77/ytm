@@ -168,7 +168,9 @@ struct State {
     w: f32 = 1280.0
     h: f32 = 800.0
     scale: f32 = 1.0
+    /// By size and address (`pic_key`), and the key of the size that came last for each address.
     pics: Map<str, Pic>
+    pic_last: Map<str, str>
     /// The playing cover's own colour, for the seek line and the playing song.
     accent: u32 = RED
     /// The moving background's pieces: behind the page, the sidebar, the queue, the player bar and
@@ -363,6 +365,8 @@ enum Msg {
     Mini
     Twin
     Channel { page: str }
+    /// Opens what a row of Now Playing's options has beside it.
+    MenuSide { what: str }
     SignIn
     SignOut
     BrainzText { text: str }
@@ -409,6 +413,7 @@ fn State.new(p: Prefs) -> State {
         liked: Map.new<str, bool>()
         kept: Map.new<str, bool>()
         pics: Map.new<str, Pic>()
+        pic_last: Map.new<str, str>()
         queue, at
         start_at: p.pos
         volume: p.volume, unmute: if p.volume > 0.01 { p.volume } else { 0.5 }
@@ -506,7 +511,7 @@ fn State.lyrics_home(mut s: State) {
 
 /// Keeps the playing song in view in the queue.
 fn State.follow(mut s: State) {
-    let to = s.at.to_f32() * QUEUE_ROW
+    let to = s.at.to_f32() * s.queue_row()
     s.queue_glide = Glide { left: s.queue_glide.left + to - s.queue_y }
     s.queue_y = to
 }

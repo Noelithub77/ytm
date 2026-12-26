@@ -31,7 +31,7 @@ struct Row { kind: RowKind, h: f32, y: f32 }
 
 /// The page's measures at a given width.
 @derive(Copy)
-struct Sizes { w: f32, wide: bool, cards: u64, card: f32, dials: u64, dial: f32, columns: u64, column: f32 }
+struct Sizes { gap: f32, w: f32, wide: bool, cards: u64, card: f32, dials: u64, dial: f32, columns: u64, column: f32 }
 
 const GAP: f32 = 14.0
 const SONG_H: f32 = 62.0
@@ -45,16 +45,19 @@ priv fn fit(room: f32, side: f32, gap: f32, least: u64) -> u64 {
 
 /// Sizes for a page `w` wide that comes to rest `rest` wide: columns are counted at rest, so
 /// none jump while a panel slides.
-fn sizes(w: f32, rest: f32) -> Sizes {
-    let cards = fit(rest, 168.0, GAP, 2)
-    let dials = fit(rest, 180.0, 12.0, 3)
-    let columns = fit(rest, 330.0, 20.0, 1)
+/// For a page `w` wide, which will be `s.room()` once the sides have stopped moving. Covers and
+/// the gaps between them are whole pixels: a picture half a pixel off is blurred.
+fn State.sizes(s: State, w: f32) -> Sizes {
+    let rest = s.room()
+    let gap = round_to(GAP, s.scale)
+    let (cards, dials, columns) = (fit(rest, 168.0, gap, 2), fit(rest, 180.0, 12.0, 3), fit(rest, 330.0, 20.0, 1))
     Sizes {
-        w, wide: rest >= 900.0, cards, card: (w - (cards - 1).to_f32() * GAP) / cards.to_f32()
-        dials, dial: (w - (dials - 1).to_f32() * 12.0) / dials.to_f32()
-        columns, column: (w - (columns - 1).to_f32() * 20.0) / columns.to_f32()
+        w, wide: rest >= 900.0, gap, cards, card: whole(w - (cards - 1).to_f32() * gap, cards, s.scale)
+        dials, dial: whole(w - (dials - 1).to_f32() * 12.0, dials, s.scale)
+        columns, column: whole(w - (columns - 1).to_f32() * 20.0, columns, s.scale)
     }
 }
+priv fn whole(room: f32, n: u64, scale: f32) -> f32 { let k = if scale > 0.1 { scale } else { 1.0 }; max0(room / n.to_f32() * k + 0.01).to_u64().to_f32() / k }
 
 fn whole_grid(key: str) -> bool { key.starts_with("library") || key.starts_with("search-") || key == "explore" }
 
@@ -65,6 +68,12 @@ priv fn add(mut out: Vec<Row>, mut y: f32, kind: RowKind, h: f32) {
 
 /// The rows of the page showing, top to bottom.
 fn page_rows(s: State, z: Sizes) -> Vec<Row> {
+    let out = rough_rows(s, z)
+    let y: f32 = 0.0
+    for i in 0..out.len() { out[i].h = round_to(out[i].h, s.scale); out[i].y = y; y += out[i].h }
+    out
+}
+priv fn rough_rows(s: State, z: Sizes) -> Vec<Row> {
     let out: Vec<Row> = []
     let y: f32 = 0.0
     let key = s.page
@@ -158,7 +167,7 @@ fn State.room(s: State) -> f32 { max0(s.w - s.side_goal() - (if s.queue_open { s
 fn State.tall(s: State) -> f32 { max0(s.h - TOP_H - BAR_H) }
 
 fn page_view(mut v: ui.View<Msg>, s: State, w: f32) {
-    let z = sizes(w - PAD - EDGE, s.room())
+    let z = s.sizes(w - PAD - EDGE)
     let rows = page_rows(s, z)
     let h = s.tall()
     let most = max0(total_h(rows) - h)
@@ -173,7 +182,8 @@ fn page_view(mut v: ui.View<Msg>, s: State, w: f32) {
             for i in first..end {
                 let r = rows[i]
                 let (up, held): (f32, bool) = if r.kind is .Song { ix, n } { lift_gap(mut v, s, "page", n, ix) } else { (0.0, false) }
-                v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { r.h + up }), pad: ui.Insets { left: PAD, top: up, right: EDGE, bottom: 0.0 } }) { v => let st = held_style(mut v, held); v.col("h", ui.Box { style: st }) { v => if v.begin_memo_prefixed("r", i, s.epoch) is .Some(m) { row_view(mut v, s, z, r); v.end_memo(move m) } } }
+                let st = held_style(mut v, held)
+                v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { r.h + up }), pad: ui.Insets { left: PAD, top: up, right: EDGE, bottom: 0.0 }, style: st }) { v => if v.begin_memo_prefixed("r", i, s.epoch) is .Some(m) { row_view(mut v, s, z, r); v.end_memo(move m) } }
             }
         }
         if most > 0.0 {
@@ -259,7 +269,7 @@ fn cards(mut v: ui.View<Msg>, s: State, z: Sizes, shelf: u64, from: u64, slides:
     if shelf >= p.shelves.len() { return }
     let sh = p.shelves[shelf]
     let moving = slides && s.sliding == "${s.page}/$shelf"
-    v.row("c", ui.Box { gap: GAP, h: pt(z.card + COVER_H) }) { v =>
+    v.row("c", ui.Box { gap: z.gap, h: pt(z.card + COVER_H) }) { v =>
         for i in from..from + z.cards { if i < sh.cards.len() { card(mut v, s, sh.cards[i], shelf, i, z.card, moving) } }
     }
 }
@@ -324,30 +334,30 @@ priv fn song_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move
     let faded = v.style(ui.Style { opacity: if liked && !as_.queued { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
     let lead: f32 = if as_.numbered { 46.0 } else { 64.0 }
     // The text's room, before the heart, the time and the menu.
-    let avail = max0(w - lead - 131.0)
+    let (end_w, end_gap): (f32, f32) = if as_.queued { (40.0, 10.0) } else { (52.0, 16.0) }
+    let avail = max0(w - lead - 63.0 - end_w - end_gap)
     let wide = avail > 520.0
     let album = t.album.name.len() > 0 && !as_.numbered
     let plays = t.plays.len() > 0
     let name_w = if !wide { avail } else if album { avail * 0.5 } else if plays { avail * 0.82 } else { avail }
     v.col(key, ui.Box { w: pt(w), h: pt(SONG_H) }) { v =>
-        v.row("b", ui.Box { w: pt(w), h: pt(56.0), align: .Center, style: st }) { v =>
-            v.spacer("p", pt(10.0), pt(1.0))
+        v.row("b", ui.Box { w: pt(w), h: pt(56.0), align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: st }) { v =>
             if as_.numbered { v.row("num", ui.Box { w: pt(24.0), h: pt(40.0), align: .Center, justify: .Center }) { v => if here { bars(mut v, s, 16.0, ink(s.accent)) } else { line(mut v, "n", "${as_.ix + 1}", REGULAR, 14.0, ink(DIM), 24.0) } } }
             else {
                 let veil = v.style(ui.Style { bg: .Some(shade(if here { 0.45 } else { 0.5 })), radius: 5.0, opacity: if here { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
                 v.stack("art", ui.Box { w: pt(40.0), h: pt(40.0) }) { v =>
                     cover(mut v, s, "p", t.thumb, 40.0, 5.0)
                     if picked { let on = v.style(ui.Style { bg: .Some(ink(s.accent)), radius: 5.0 }); v.row("tick", ui.Box { w: pt(40.0), h: pt(40.0), align: .Center, justify: .Center, style: on }) { v => glyph(mut v, "i", I_CHECK, 40.0, 20.0, glass(1.0)) }; return }
-                    v.row("over", ui.Box { w: pt(40.0), h: pt(40.0), align: .Center, justify: .Center, style: veil }) { v => if here { bars(mut v, s, 20.0, glass(1.0)) } else { play_mark(mut v, "m", 40.0, 14.0, false, glass(1.0), ui.StyleId.none()) } }
+                    v.row("over", ui.Box { w: pt(40.0), h: pt(40.0), align: .Center, justify: .Center, style: veil }) { v => if here { bars(mut v, s, 20.0, glass(1.0)) } else { let mark = v.style(ui.Style { font: font(ICONS, 19.0), color: .Some(glass(1.0)) }); v.text("i", I_PLAY, mark) } }
                 }
             }
-            v.spacer("g", pt(if as_.numbered { 12.0 } else { 14.0 }), pt(1.0))
-            v.col("n", ui.Box { w: pt(name_w), gap: 0.0 }) { v =>
-                line(mut v, "t", t.title, SEMI, 14.5, if here { ink(s.accent) } else { ink(TEXT) }, name_w - 10.0)
+            let before: f32 = if as_.numbered { 12.0 } else { 14.0 }
+            v.col("n", ui.Box { w: pt(before + name_w), pad: ui.Insets { left: before, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                line(mut v, "t", t.title, SEMI, 14.5, if here { ink(s.accent) } else { ink(TEXT) }, name_w - 4.0)
                 let by = if as_.numbered { "" } else { t.artist_line() }
                 // Long artist lists give way to the count, not the other way round.
-                let sub = if plays && !wide { let tail = if by.len() > 0 { " • ${t.plays}" } else { t.plays.clone() }; let f = font(REGULAR, 13.0); "${cut(mut v, by, f, name_w - 12.0 - v.measure_text(tail, f))}$tail" } else { by }
-                if sub.len() > 0 { line(mut v, "a", sub, REGULAR, 13.0, ink(DIM), name_w - 10.0) }
+                let sub = if plays && !wide { let tail = if by.len() > 0 { " • ${t.plays}" } else { t.plays.clone() }; let f = font(REGULAR, 13.0); "${cut(mut v, by, f, name_w - 6.0 - v.measure_text(tail, f))}$tail" } else { by }
+                if sub.len() > 0 { line(mut v, "a", sub, REGULAR, 13.0, ink(DIM), name_w - 4.0) }
             }
             if wide && album { line(mut v, "al", t.album.name, REGULAR, 13.5, ink(DIM), avail * (if plays { 0.31 } else { 0.49 })); v.spacer("ag", pt(avail * 0.01), pt(1.0)) }
             if wide && plays { line(mut v, "pl", t.plays, REGULAR, 13.5, ink(DIM), avail * 0.18) }
@@ -356,14 +366,14 @@ priv fn song_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move
             let long = if t.secs > 0 { clock(t.secs.to_u64()) } else { "" }
             if as_.queued && !here {
                 // Pointed at, the time gives its place to taking the song out.
-                let gone = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
+                let gone = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(REGULAR, 13.0) }, color: .Some(ink(DIM)), text_align: .Some(.Right), hover_opacity: .Some(0.0), inherit_hover: true })
                 let out = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
-                v.stack("end", ui.Box { w: pt(52.0), h: pt(30.0) }) { v =>
-                    v.row("tm", ui.Box { w: pt(52.0), h: pt(30.0), align: .Center, style: gone }) { v => v.text_box("d", long, pt(52.0), pt(18.0), time) }
-                    v.row("x", ui.Box { w: pt(52.0), h: pt(30.0), align: .Center, justify: .End, style: out }) { v => button(mut v, "b", I_X, 28.0, 15.0, ink(DIM), .QueueRemove { ix: as_.ix }) }
+                v.stack("end", ui.Box { w: pt(end_w), h: pt(18.0) }) { v =>
+                    v.text_box("d", long, pt(end_w), pt(18.0), gone)
+                    v.row("x", ui.Box { w: pt(end_w), h: pt(18.0), align: .Center, justify: .End, style: out }) { v => button(mut v, "b", I_X, 28.0, 15.0, ink(DIM), .QueueRemove { ix: as_.ix }) }
                 }
-            } else { v.text_box("d", long, pt(52.0), pt(18.0), time) }
-            v.spacer("mg", pt(16.0), pt(1.0))
+            } else { v.text_box("d", long, pt(end_w), pt(18.0), time) }
+            v.spacer("mg", pt(end_gap), pt(1.0))
             let more = v.style(ui.Style { font: font(ICONS, 18.0), color: .Some(ink(DIM)), hover_color: .Some(ink(TEXT)), inherit_hover: true })
             let more_bg = v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass(0.16)) })
             v.row("more", ui.Box { w: pt(30.0), h: pt(30.0), align: .Center, justify: .Center, style: more_bg }) { v => v.text("i", I_MORE, more) }
@@ -622,7 +632,7 @@ priv fn find_bar(mut v: ui.View<Msg>, s: State, room: f32) {
 /// over row `n`, and whether the row is the one held.
 fn lift_gap(mut v: ui.View<Msg>, s: State, place: str, n: u64, ix: u64) -> (f32, bool) {
     let .Some(l) = s.lift else { return (0.0, false) }
-    let tall = if place == "queue" { QUEUE_ROW } else { SONG_H }
+    let tall = if place == "queue" { s.queue_row() } else { SONG_H }
     let ours = l.place == place && l.rows.len() == 1 && (place == "queue" || s.orderable())
     let held = ours && l.rows[0] == ix
     // Over nothing, a gap stays where the song came from.

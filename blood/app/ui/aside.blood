@@ -153,10 +153,10 @@ fn aside_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
 
 priv fn next_rows(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
     let from = min_u(s.at, s.queue.len())
-    let hs = [QUEUE_ROW for _ in from..s.queue.len()]
+    let hs = [s.queue_row() for _ in from..s.queue.len()]
     let at = window(hs, s.aside_at(hs, h), h)
     v.list("up", ui.Box { w: pt(w), h: pt(h) }, at) { v =>
-        for i in at.first..at.end { let ix = from + i; v.row_ix(i, ui.Box { w: pt(w), h: pt(QUEUE_ROW) }) { v => track_row(mut v, s, "r", s.queue[ix], w - 12.0, .QueueJump { ix }, RowAs { queued: true, ix }) } }
+        for i in at.first..at.end { let ix = from + i; v.row_ix(i, ui.Box { w: pt(w), h: pt(s.queue_row()) }) { v => track_row(mut v, s, "r", s.queue[ix], w - 12.0, .QueueJump { ix }, RowAs { queued: true, ix }) } }
     }
 }
 

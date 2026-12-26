@@ -92,27 +92,6 @@ fn State.words_text(s: State) -> str {
     out
 }
 
-fn words_items(s: State) -> Vec<(str, str, Msg)> {
-    let out: Vec<(str, str, Msg)> = []
-    for i in sources_with(s.sources, source_order(s.setting("lyric_providers"))) {
-        let key = s.sources[i].source
-        out.push((if key == s.lyrics.source { I_CHECK } else { " " }, "${source_name(key)}, ${std.text.lower(source_timing(key))}", .LyricsFrom { source: key.clone() }))
-    }
-    if s.lyrics.lines.len() == 0 { out.push((" ", "No lyrics found", .MenuClose)); return out }
-    out.push(("", "", .Nothing))
-    out.push((if s.on("show_trans") { I_CHECK } else { " " }, "Translation", .Flip { key: "show_trans" }))
-    out.push((if s.on("show_roman") { I_CHECK } else { " " }, "In Latin letters", .Flip { key: "show_roman" }))
-    if s.lyrics.synced {
-        let by = s.word_shift()
-        out.push(("", "", .Nothing))
-        out.push((I_LEFT, "Show 0.1 s earlier", .LyricsShift { by: -0.1 }))
-        out.push((I_RIGHT, "Show 0.1 s later", .LyricsShift { by: 0.1 }))
-        if by != 0.0 { out.push((I_X, "Back to the source's timing (${shift_text(by)})", .LyricsShift { by: -by })) }
-    }
-    out.push(("", "", .Nothing))
-    out.push((I_COPY, "Copy lyrics", .LyricsCopy))
-    out
-}
 fn shift_text(x: f64) -> str { let n = ((if x < 0.0 { -x } else { x }) * 10.0 + 0.5).to_u64(); "${if x < 0.0 { "−" } else { "+" }}${n / 10}.${n % 10} s" }
 
 // ---- Laying out and drawing

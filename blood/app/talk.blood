@@ -107,6 +107,22 @@ priv fn one_remark(v: std.json.Value, m: std.json.Value, where: Map<str, u64>, d
     out.push(r)
 }
 
+/// Whether there's a byte emoji are made of: the cheap look before `no_emoji`.
+fn has_emoji(s: str) -> bool { no_emoji_at(s, 0) < s.len() }
+priv fn no_emoji_at(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() { if s.byte(i) >= 0xE2 && emoji_at(s, i) { return i }; i += 1 }
+    i
+}
+/// Whether an emoji, or what joins or colours one, starts at `i`.
+priv fn emoji_at(s: str, i: u64) -> bool {
+    let c = s.byte(i)
+    if i + 1 >= s.len() { return false }
+    let d = s.byte(i + 1)
+    // The planes emoji are in, hearts and signs of theirs, joiners and colours.
+    (c == 0xF0 && d == 0x9F) || (c == 0xE2 && d >= 0x98 && d <= 0x9E) || (c == 0xE2 && i + 2 < s.len() && d == 0x80 && s.byte(i + 2) == 0x8D) || (c == 0xEF && d == 0xB8)
+}
+
 /// Without emoji, which the toolkit has no colour glyphs for on Linux: boxes are worse than nothing.
 fn no_emoji(s: str) -> str {
     let out = std.bytes.Bytes.new()
@@ -115,9 +131,7 @@ fn no_emoji(s: str) -> str {
         let c = s.byte(i)
         let n: u64 = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
         let end = min_u(i + n, s.len())
-        // The planes emoji are in, hearts and signs of theirs, and what joins or colours them.
-        let drop = (c == 0xF0 && i + 1 < s.len() && s.byte(i + 1) == 0x9F) || (c == 0xE2 && i + 1 < s.len() && (s.byte(i + 1) >= 0x98 && s.byte(i + 1) <= 0x9E)) || (c == 0xE2 && i + 2 < s.len() && s.byte(i + 1) == 0x80 && s.byte(i + 2) == 0x8D) || (c == 0xEF && i + 1 < s.len() && s.byte(i + 1) == 0xB8)
-        if !drop { for k in i..end { out.push_byte(s.byte(k)) } }
+        if !emoji_at(s, i) { for k in i..end { out.push_byte(s.byte(k)) } }
         i = end
     }
     out.to_str() ?? s.clone()

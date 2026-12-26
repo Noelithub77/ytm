@@ -66,26 +66,26 @@ fn wanted(s: State) -> Vec<(str, u32)> {
     }
     if s.at + 1 < s.queue.len() { out.push((large(s.queue[s.at + 1].thumb), 800)) }
     if s.pages.get_view(s.page) is .Some(p) { on_page(s, p, small, mut out) } else { on_page(s, Page {}, small, mut out) }
-    if s.pages.get_view("library:playlists") is .Some(p) { if p.shelves.len() > 0 { let from = (max0(s.side_y - s.side_glide.left) / 54.0).to_u64(); let lists = s.side_lists(); for i in from..min_u(lists.len(), from + 20) { out.push((lists[i].thumb.clone(), small)) } } }
-    for c in s.hits { if s.suggest { out.push((c.thumb.clone(), small)) } }
-    if s.sheet.kind == "add" { for c in s.lists_to_add() { out.push((c.thumb.clone(), small)) } }
+    if s.pages.get_view("library:playlists") is .Some(p) { if p.shelves.len() > 0 { let from = (max0(s.side_y - s.side_glide.left) / 54.0).to_u64(); let lists = s.side_lists(); for i in from..min_u(lists.len(), from + 20) { out.push((lists[i].thumb.clone(), px(s, 36.0))) } } }
+    for c in s.hits { if s.suggest { out.push((c.thumb.clone(), px(s, 38.0))) } }
+    if s.sheet.kind == "add" { for c in s.lists_to_add() { out.push((c.thumb.clone(), px(s, 36.0))) } }
     if s.sheet.tracks.len() > 0 { out.push((s.sheet.tracks[0].thumb.clone(), px(s, 72.0))) }
-    if s.account.id.len() > 0 { out.push((s.account.id.clone(), small)) }
+    if s.account.id.len() > 0 { out.push((s.account.id.clone(), px(s, 36.0))) }
     if s.now && s.aside == "next" {
-        let from = s.at + (max0(s.aside_y - s.aside_glide.left) / QUEUE_ROW).to_u64()
+        let from = s.at + (max0(s.aside_y - s.aside_glide.left) / s.queue_row()).to_u64()
         for i in from..min_u(from + 16, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
     }
     if s.now && s.aside == "related" { if s.pages.get_view("related:${s.playing_id()}") is .Some(p) { for sh in p.shelves { for t in sh.tracks { out.push((t.thumb.clone(), small)) }; for c in sh.cards { out.push((c.thumb.clone(), px(s, 170.0))) } } } }
     if s.now && s.aside == "talk" { for i in 0..min_u(s.talk.list.len(), 60) { out.push((s.talk.list[i].photo.clone(), px(s, 28.0))) } }
     if s.queue_open {
-        let from = (max0(s.queue_y - s.queue_glide.left) / QUEUE_ROW).to_u64()
-        for i in from.saturating_sub(6)..min_u(from + (s.h / QUEUE_ROW).to_u64() + 8, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
+        let from = (max0(s.queue_y - s.queue_glide.left) / s.queue_row()).to_u64()
+        for i in from.saturating_sub(6)..min_u(from + (s.h / s.queue_row()).to_u64() + 8, s.queue.len()) { out.push((s.queue[i].thumb.clone(), small)) }
     }
     out
 }
 
 priv fn on_page(s: State, page: Page, small: u32, mut out: Vec<(str, u32)>) {
-    let z = sizes(s.room(), s.room())
+    let z = s.sizes(s.room())
     let rows = page_rows(s, z)
     let h = s.tall()
     let y = between((s.scroll.get(s.page) ?? 0.0) - s.glide.left, 0.0, max0(total_h(rows) - h))
@@ -130,17 +130,17 @@ priv fn Loop.pictures(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>)
     }
     for (url, px) in wanted(s) {
         if url.len() == 0 { continue }
-        let p = s.pics.get(url) ?? Pic {}
+        let key = pic_key(url, px)
+        let p = s.pics.get(key) ?? Pic {}
         p.used = s.turn
-        // A size a little off is stretched rather than fetched again.
-        if p.asked == 0 || px.to_f32() > p.asked.to_f32() * 1.2 {
+        if p.asked == 0 {
             p.asked = px
             let id = l.next_image
             l.next_image += 1
-            l.names.insert(id, url.clone())
+            l.names.insert(id, key.clone())
             Host.image(id, sized(url, if px > 400 { 800 } else if px > 130 { 400 } else { 120 }), px)
         }
-        s.pics.insert(url.clone(), p)
+        s.pics.insert(key, p)
     }
 }
 
@@ -160,11 +160,14 @@ priv fn Loop.arrivals(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>)
                 p.image = .Some(if p.image is .Some(old) { w.replace_image(old, b, ev.w.to_u64(), ev.h.to_u64()) } else { w.upload_image(b, ev.w.to_u64(), ev.h.to_u64()) })
             }
             p.px = ev.w
+            // The key is its size, a space and its address.
+            let gap = name.find(" ") ?? 0
+            s.pic_last.insert(name[gap + 1..name.len()].clone(), name.clone())
             s.pics.insert(name, p)
             fresh = true
         }
     }
-    while s.pics.len() > 230 {
+    while s.pics.len() > 320 {
         let oldest: str = ""
         let at = s.turn
         for k in s.pics.keys() { if s.pics.get_view(k) is .Some(p) { if p.used < at { at = p.used; oldest = k.clone() } } }

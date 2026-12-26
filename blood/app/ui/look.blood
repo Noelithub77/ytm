@@ -21,6 +21,7 @@ const RAIL_W: f32 = 76.0
 const TOP_H: f32 = 64.0
 const BAR_H: f32 = 86.0
 const QUEUE_ROW: f32 = 62.0
+fn State.queue_row(s: State) -> f32 { round_to(QUEUE_ROW, s.scale) }
 const QUEUE_TOP: f32 = 96.0
 /// Left of the page, and right of it.
 const PAD: f32 = 28.0
@@ -129,11 +130,17 @@ fn font(face: u8, size: f32) -> ui.Font { ui.Font.sized(size, face) }
 /// `text` shortened to fit `w` points, with "…". A string is measured once and then cached.
 fn cut(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32) -> str {
     if text.len() == 0 || w <= 4.0 { return "" }
+    if has_emoji(text) { return cut(mut v, no_emoji(text).trim(), f, w) }
     let full = v.measure_text(text, f)
     if full <= w { return text.clone() }
-    let n = (text.len().to_f32() * max0(w - f.size_pt * 0.9) / full).to_u64()
-    while n > 0 && !ui.utf8_is_lead(text.byte(n)) { n -= 1 }
-    "${text[0..n].trim_end()}…"
+    let room = max0(w - v.measure_text("…", f))
+    let n = (text.len().to_f32() * room / full).to_u64()
+    loop {
+        while n > 0 && !ui.utf8_is_lead(text.byte(n)) { n -= 1 }
+        let part = text[0..n].trim_end()
+        if n == 0 || v.measure_text(part, f) <= room { break "$part…" }
+        n -= 1
+    }
 }
 
 /// One line of text in a box `w` wide.
@@ -167,12 +174,25 @@ fn play_mark(mut v: ui.View<Msg>, key: str, box: f32, size: f32, playing: bool, 
 }
 
 /// A cover: a plain square until the picture is there, which then fades in over it.
+/// A picture is kept in every size it's drawn in: squeezed or stretched by the GPU it gets jagged
+/// or soft.
+fn pic_key(url: str, px: u32) -> str { "$px $url" }
+
+/// The picture for a square of `side` points, or the size that came last until that has.
+fn State.picture(s: State, url: str, side: f32) -> ui.ImageId {
+    if url.len() == 0 { return ui.ImageId.none() }
+    if s.pics.get_view(pic_key(url, (side * s.scale + 0.5).to_u32())) is .Some(p) { if p.image is .Some(id) { return id } }
+    if s.pic_last.get_view(url) is .Some(k) { if s.pics.get_view(k) is .Some(p) { if p.image is .Some(id) { return id } } }
+    ui.ImageId.none()
+}
+
 fn cover(mut v: ui.View<Msg>, s: State, key: str, url: str, side: f32, radius: f32) {
-    let there = if s.pics.get_view(url) is .Some(p) { p.image is .Some(_) } else { false }
+    let shown = s.picture(url, side)
+    let there = !shown.is_none()
     let base = v.style(ui.Style { bg: if there { .None } else { .Some(glass(0.06)) }, radius, clip_children: true })
     let img = v.style(ui.Style { radius, fade_enter: true })
     v.stack(key, ui.Box { w: pt(side), h: pt(side), style: base }) { v =>
-        if s.pics.get_view(url) is .Some(p) { if p.image is .Some(id) { v.image_styled("img", ui.Size { w: side, h: side }, id, img) } }
+        if there { v.image_styled("img", ui.Size { w: side, h: side }, shown, img) }
     }
 }
 

@@ -406,10 +406,10 @@ priv fn volume(mut v: ui.View<Msg>, s: State) {
 
 priv fn queue_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
     let list_h = max0(h - QUEUE_TOP)
-    let most = max0(s.queue.len().to_f32() * QUEUE_ROW + 16.0 - list_h)
+    let most = max0(s.queue.len().to_f32() * s.queue_row() + 16.0 - list_h)
     let y = round_to(between(s.queue_y - s.queue_glide.left, 0.0, most), s.scale)
-    let first = (max0(y - 60.0) / QUEUE_ROW).to_u64()
-    let end = min_u(((y + list_h + 60.0) / QUEUE_ROW).to_u64() + 1, s.queue.len())
+    let first = (max0(y - 60.0) / s.queue_row()).to_u64()
+    let end = min_u(((y + list_h + 60.0) / s.queue_row()).to_u64() + 1, s.queue.len())
     v.col("q", ui.Box { w: pt(w), h: pt(h) }) { v =>
         v.row("t", ui.Box { h: pt(58.0), align: .Center, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 0.0 } }) { v =>
             line(mut v, "t", "Up next", HEAVY, 20.0, ink(TEXT), 200.0)
@@ -429,10 +429,11 @@ priv fn queue_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
             }
         }
         v.stack("l", ui.Box { w: pt(w), h: pt(list_h) }) { v =>
-            v.list("rows", ui.Box { w: pt(w), h: pt(list_h) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * QUEUE_ROW - y, sticky: .None, count: s.queue.len() }) { v =>
+            v.list("rows", ui.Box { w: pt(w), h: pt(list_h) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * s.queue_row() - y, sticky: .None, count: s.queue.len() }) { v =>
                 for i in first..end {
                     let (up, held) = lift_gap(mut v, s, "queue", i, i)
-                    v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { QUEUE_ROW + up }), pad: ui.Insets { left: 14.0, top: up, right: 14.0, bottom: 0.0 } }) { v => let st = held_style(mut v, held); v.col("h", ui.Box { style: st }) { v => if v.begin_memo_prefixed("q", i, s.epoch) is .Some(m) { track_row(mut v, s, "r", s.queue[i], w - 28.0, .QueueJump { ix: i }, RowAs { queued: true, ix: i }); v.end_memo(move m) } } }
+                    let st = held_style(mut v, held)
+                    v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { s.queue_row() + up }), pad: ui.Insets { left: 14.0, top: up, right: 14.0, bottom: 0.0 }, style: st }) { v => if v.begin_memo_prefixed("q", i, s.epoch) is .Some(m) { track_row(mut v, s, "r", s.queue[i], w - 28.0, .QueueJump { ix: i }, RowAs { queued: true, ix: i }); v.end_memo(move m) } }
                 }
             }
         }
@@ -482,9 +483,8 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, open: f32) {
                     v.spacer("tg", pt(14.0), pt(1.0))
                     twin_switch(mut v, s)
                     v.spacer("mid", .Fill, pt(1.0))
-                    if s.aside == "lyrics" && s.sources.len() > 0 { pill(mut v, "words", if s.lyrics.source.len() > 0 { source_name(s.lyrics.source) } else { "Lyrics" }, false, .MenuAt { menu: Menu { x: s.w - (if s.on("comments") { 740.0 } else { 620.0 }), y: 58.0, kind: "words" } }); v.spacer("g", pt(10.0), pt(1.0)) }
                     if s.w > 820.0 { aside_chips(mut v, s); v.spacer("cg", pt(12.0), pt(1.0)) }
-                    if s.song() is .Some(t) { button(mut v, "more", I_MORE, 36.0, 18.0, ink(TEXT), .MenuAt { menu: track_menu(t, s.w - 300.0, 58.0) }) }
+                    if s.song() is .Some(_) { options_button(mut v, s) }
                 }
             }
         }
@@ -513,7 +513,6 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         for i in 0..SORTS.len() { items.push((if SORTS[i].0 == now { I_CHECK } else { " " }, sort_name(s.page, SORTS[i].0), .Sort { by: SORTS[i].0.clone() })) }
         return items
     }
-    if m.kind == "words" { return words_items(s) }
     if m.kind == "set" { return setting_choices(s, m.place) }
     if m.kind == "sleep" {
         for n in [15u64, 30u64, 45u64, 60u64] { items.push((" ", "$n minutes", .Sleep { minutes: n })) }
@@ -574,7 +573,6 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         if artist || t.album.id.len() > 0 { items.push(("", "", .Nothing)) }
         if t.album.id.len() > 0 { items.push((I_DISC, "Go to album", .Go { key: "album:${t.album.id}" })) }
         if artist { items.push((I_USER, "Go to artist", .Go { key: "artist:${t.artists[0].id}" })) }
-        if t.id == s.playing_id() { items.push((I_MOON, "Sleep timer", .MenuAt { menu: Menu { x: m.x, y: m.y, kind: "sleep" } })) }
         match s.files.lookup(t.id) {
             .None => items.push((I_DOWNLOAD, "Download", .Save { tracks: [t.clone()] }))
             .Some(how) => if how == "ours" { items.push((I_TRASH, "Remove download", .Unsave { id: t.id.clone() })) }
@@ -585,8 +583,9 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
 }
 
 priv fn menu_view(mut v: ui.View<Msg>, s: State, m: Menu) {
-    let items = menu_items(s, m)
-    if items.len() == 0 { return }
+    let options = m.kind == "options"
+    let items = if options { [] } else { menu_items(s, m) }
+    if items.len() == 0 && !options { return }
     let w: f32 = 260.0
     let h: f32 = 12.0
     for (_, name, _) in items { h += if name.len() == 0 { 13.0 } else { 36.0 } }
@@ -603,6 +602,7 @@ priv fn menu_view(mut v: ui.View<Msg>, s: State, m: Menu) {
         v.rect("out", ui.Box { w: pt(s.w), h: pt(s.h), style: v.style(ui.Style { overlay: true, blocks_input: false }) })
         v.on_click(.MenuClose)
         v.key(.Escape, ui.Mods {}, .Escape)
+        if options { options_view(mut v, s, m, card, item, rule); return }
         v.col("at", ui.Box { w: pt(s.w), h: pt(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { v =>
             v.col("card", ui.Box { w: pt(w), h: pt(h), style: card }) { v =>
                 for i in 0..items.len() {

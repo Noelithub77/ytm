@@ -1,0 +1,216 @@
+/// Now Playing's options, as the Rust app has them: the song's first actions as icons, then its
+/// lyrics, the sleep timer and the rest. Where lyrics come from and the timer's lengths open
+/// beside the menu when pointed at (`Menu.place` says which).
+namespace ytm
+
+const OPTIONS_W: f32 = 268.0
+const LOW: f32 = 32.0
+
+enum Choice_row {
+    Icons
+    Rule
+    /// Opens `what` beside the menu.
+    Side { what: str, name: str, value: str }
+    Flip { key: str, name: str }
+    Timing
+    Do { icon: str, name: str, msg: Msg }
+}
+
+priv fn Choice_row.tall(p: Choice_row) -> f32 { match p { .Rule => 13.0, .Icons | .Do { .. } => 36.0, _ => LOW } }
+
+priv fn sleep_text(s: State) -> str { if s.sleep == "end" { "Song end" } else if s.sleep.len() > 0 { "${(s.sleep_left + 59) / 60} min" } else { "Off" } }
+
+priv fn option_parts(s: State, t: Track) -> Vec<Choice_row> {
+    let out: Vec<Choice_row> = [.Icons, .Rule]
+    if s.aside == "lyrics" && s.sources.len() > 0 {
+        out.push(.Side { what: "source", name: "Lyrics source", value: source_name(s.lyrics.source) })
+        out.push(.Flip { key: "show_trans", name: "Translation" })
+        out.push(.Flip { key: "show_roman", name: "In Latin letters" })
+        if s.lyrics.synced { out.push(.Timing) }
+        out.push(.Rule)
+    }
+    out.push(.Side { what: "sleep", name: "Sleep timer", value: sleep_text(s) })
+    out.push(.Rule)
+    out.push(.Do { icon: I_NEXT, name: "Play next", msg: .PlayNext { track: t.clone() } })
+    out.push(.Do { icon: I_QUEUE, name: "Add to queue", msg: .AddQueue { track: t.clone() } })
+    out.push(.Do { icon: I_RADIO, name: "Start radio", msg: .Radio { track: t.clone() } })
+    out.push(.Rule)
+    if t.album.id.len() > 0 { out.push(.Do { icon: I_DISC, name: "Go to album", msg: .Go { key: "album:${t.album.id}" } }) }
+    if t.artists.len() > 0 && t.artists[0].id.len() > 0 { out.push(.Do { icon: I_USER, name: "Go to artist", msg: .Go { key: "artist:${t.artists[0].id}" } }) }
+    out.push(.Do { icon: I_INFO, name: "Song info", msg: .Info { track: t.clone() } })
+    out
+}
+
+priv fn icon_actions(s: State, t: Track) -> Vec<(str, str, Msg)> {
+    let pin = s.is_pinned(t.id)
+    let ours = if s.files.lookup(t.id) is .Some(how) { how == "ours" } else { false }
+    [
+        (if s.likes(t.id) { I_LOVED } else { I_HEART }, if s.likes(t.id) { "Unlike" } else { "Like song" }, .Like { track: t.clone() })
+        (I_NAY, "Dislike song", .Dislike { track: t.clone() })
+        (I_ADD, "Add to playlist", .AddTo { tracks: [t.clone()] })
+        (if pin { I_UNPIN } else { I_PIN }, if pin { "Unpin from Speed dial" } else { "Pin to Speed dial" }, .Pin { song: true, id: t.id.clone(), on: !pin })
+        (I_COPY, "Copy link", .Copy { text: "https://music.youtube.com/watch?v=${t.id}" })
+        (if ours { I_TRASH } else { I_DOWNLOAD }, if ours { "Remove download" } else { "Download" }, if ours { .Unsave { id: t.id.clone() } } else { .Save { tracks: [t.clone()] } })
+    ]
+}
+
+/// The round button that opens them: three dots across, brighter while pointed at or open.
+fn options_button(mut v: ui.View<Msg>, s: State) {
+    let open = if s.menu is .Some(m) { m.kind == "options" } else { false }
+    let round = v.style(ui.Style { corners: .Circle, bg: .Some(glass(if open { 0.16 } else { 0.09 })), hover_bg: .Some(glass(0.16)) })
+    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(glass(if open { 1.0 } else { 0.8 })), hover_bg: .Some(glass(1.0)), inherit_hover: true })
+    v.row("options", ui.Box { w: pt(34.0), h: pt(34.0), align: .Center, justify: .Center, gap: 2.2, style: round }) { v =>
+        for k in ["a", "b", "c"] { v.rect(k, ui.Box { w: pt(3.8), h: pt(3.8), style: dot }) }
+    }
+    v.on_click(.MenuAt { menu: Menu { x: s.w - 32.0 - OPTIONS_W, y: 60.0, kind: "options" } })
+}
+
+/// Pointing at a row opens what's beside it, or closes what another opened.
+priv fn on_point(mut v: ui.View<Msg>, now: str, what: str) {
+    v.on_input { move e => match e.kind { .Move => if now != what { .Send(.MenuSide { what: what.clone() }) } else { .Pass }, _ => .Pass } }
+}
+
+fn options_view(mut v: ui.View<Msg>, s: State, m: Menu, card: ui.StyleId, item: ui.StyleId, rule: ui.StyleId) {
+    let .Some(t) = s.song() else { return }
+    let parts = option_parts(s, t)
+    let w = OPTIONS_W - 12.0
+    let h: f32 = 12.0
+    let side_y: f32 = 0.0
+    for p in parts { if p is .Side { what, .. } { if what == m.place { side_y = h - 6.0 } }; h += p.tall() }
+    let lit = v.style(ui.Style { overlay: true, radius: 8.0, bg: .Some(glass(0.1)), hover_bg: .Some(glass(0.12)) })
+    let named: str = ""
+    let named_x: f32 = 0.0
+    v.col("options", ui.Box { w: pt(s.w), h: pt(s.h), pad: ui.Insets { left: m.x, top: m.y, right: 0.0, bottom: 0.0 } }) { v => v.col("card", ui.Box { w: pt(OPTIONS_W), h: pt(h), style: card }) { v =>
+        for i in 0..parts.len() {
+            match parts[i].clone() {
+                .Rule => v.col_at("rule", i, ui.Box { h: pt(13.0), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => v.rect("r", ui.Box { h: pt(1.0), style: rule }) }
+                .Icons => {
+                    let all = icon_actions(s, t)
+                    let cell = (w - 2.0 * (all.len() - 1).to_f32()) / all.len().to_f32()
+                    v.row_ix(i, ui.Box { h: pt(36.0), gap: 2.0 }) { v =>
+                        for n in 0..all.len() {
+                            let (icon, name, msg) = all[n].clone()
+                            let ink_ = v.style(ui.Style { overlay: true, font: font(ICONS, 16.0), color: .Some(ink(DIM)), hover_color: .Some(ink(TEXT)), inherit_hover: true })
+                            v.row_ix(n, ui.Box { w: pt(cell), h: pt(36.0), align: .Center, justify: .Center, style: item }) { v =>
+                                let cell_id = v.last_id()
+                                if v.hover_within(cell_id) { named = name.clone(); named_x = m.x + 6.0 + (cell + 2.0) * n.to_f32() + cell * 0.5 }
+                                v.text("i", icon, ink_)
+                            }
+                            v.on_click(move msg)
+                            on_point(mut v, m.place, "")
+                        }
+                    }
+                }
+                .Side { what, name, value } => {
+                    v.row_ix(i, ui.Box { h: pt(LOW), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 12.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: if m.place == what { lit } else { item } }) { v =>
+                        line(mut v, "t", name, REGULAR, 14.0, ink(TEXT), 100.0)
+                        v.row("v", ui.Box { w: .Hug, align: .Center }) { v =>
+                            if what == "source" {
+                                let dot = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(timing_ink(source_timing(s.lyrics.source))) })
+                                v.rect("d", ui.Box { w: pt(6.0), h: pt(6.0), style: dot })
+                                v.spacer("g", pt(7.0), pt(1.0))
+                            }
+                            let dim = v.style(ui.Style { overlay: true, font: font(REGULAR, 13.0), color: .Some(ink(DIM)) })
+                            let shown = cut(mut v, value, font(REGULAR, 13.0), 96.0)
+                            v.text("v", shown, dim)
+                            glyph(mut v, "i", I_RIGHT, 24.0, 14.0, ink(DIM))
+                        }
+                    }
+                    v.on_click(.MenuSide { what: what.clone() })
+                    on_point(mut v, m.place, what)
+                }
+                .Flip { key, name } => {
+                    v.row_ix(i, ui.Box { h: pt(LOW), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 12.0, top: 0.0, right: 9.0, bottom: 0.0 }, style: item }) { v =>
+                        line(mut v, "t", name, REGULAR, 14.0, ink(TEXT), 170.0)
+                        switch(mut v, s, s.on(key), true)
+                    }
+                    v.on_click(.Flip { key: key.clone() })
+                    on_point(mut v, m.place, "")
+                }
+                .Timing => {
+                    v.row_ix(i, ui.Box { h: pt(LOW), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { v =>
+                        line(mut v, "t", "Timing", REGULAR, 14.0, ink(TEXT), 100.0)
+                        v.row("v", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { v =>
+                            let by = s.word_shift()
+                            let num = v.style(ui.Style { overlay: true, font: ui.Font { tabular_digits: true, ..font(REGULAR, 13.0) }, color: .Some(ink(DIM)), text_align: .Some(.Center) })
+                            button(mut v, "less", I_LEFT, 26.0, 15.0, ink(DIM), .LyricsShift { by: -0.1 })
+                            v.text_box("n", if by == 0.0 { "0.0 s" } else { shift_text(by) }, pt(50.0), pt(18.0), num)
+                            button(mut v, "more", I_RIGHT, 26.0, 15.0, ink(DIM), .LyricsShift { by: 0.1 })
+                        }
+                    }
+                    on_point(mut v, m.place, "")
+                }
+                .Do { icon, name, msg } => {
+                    v.row_ix(i, ui.Box { h: pt(36.0), align: .Center, style: item }) { v =>
+                        glyph(mut v, "i", icon, 36.0, 16.0, ink(DIM))
+                        line(mut v, "t", name, REGULAR, 14.0, ink(TEXT), w - 60.0)
+                    }
+                    v.on_click(move msg)
+                    on_point(mut v, m.place, "")
+                }
+            }
+        }
+    } }
+    if m.place == "source" { sources_card(mut v, s, m, m.y + side_y, card, item) }
+    if m.place == "sleep" { sleep_card(mut v, s, m, m.y + side_y, card, item) }
+    if named.len() > 0 {
+        let chip = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ink(MENU)), radius: 8.0, border_w: 1.0, border: .Some(glass(0.12)), pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        let words = v.style(ui.Style { overlay: true, font: font(REGULAR, 13.0), color: .Some(ink(TEXT)) })
+        let half = v.measure_text(named, font(REGULAR, 13.0)) * 0.5 + 10.0
+        v.col("named", ui.Box { w: pt(s.w), h: pt(m.y), pad: ui.Insets { left: between(named_x - half, 8.0, s.w - half * 2.0 - 8.0), top: m.y - 32.0, right: 0.0, bottom: 0.0 } }) { v =>
+            v.row("c", ui.Box { w: .Hug, h: pt(28.0), align: .Center, style: chip }) { v => v.text("n", named, words) }
+        }
+    }
+}
+
+/// How finely a source times its lyrics, by colour.
+priv fn timing_ink(timing: str) -> ui.Color {
+    match timing { "Word by word" => ink(0xC4A0FF), "Words" => ink(0x82C8FF), "Line by line" => ink(0xFFCD6E), _ => ink(0xAAAAAA) }
+}
+
+priv fn beside(s: State, m: Menu, w: f32, h: f32, y: f32) -> (f32, f32) { (max2(m.x - w + 2.0, 8.0), between(y, 8.0, max2(s.h - h - 8.0, 8.0))) }
+
+priv fn sources_card(mut v: ui.View<Msg>, s: State, m: Menu, at: f32, card: ui.StyleId, item: ui.StyleId) {
+    let list = sources_with(s.sources, source_order(s.setting("lyric_providers")))
+    let w: f32 = 312.0
+    let h = 12.0 + LOW * (list.len() + 1).to_f32()
+    let (x, y) = beside(s, m, w, h, at)
+    let on = v.style(ui.Style { overlay: true, radius: 8.0, bg: .Some(glass(0.05)), hover_bg: .Some(glass(0.13)) })
+    v.col("source", ui.Box { w: pt(s.w), h: pt(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { v => v.col("card", ui.Box { w: pt(w), h: pt(h), style: card }) { v =>
+        for n in 0..list.len() {
+            let key = s.sources[list[n]].source
+            let here = key == s.lyrics.source
+            let dot = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(timing_ink(source_timing(key))) })
+            let kind = v.style(ui.Style { overlay: true, font: font(REGULAR, 12.0), color: .Some(ink(DIM)), text_align: .Some(.Right) })
+            v.row_ix(n, ui.Box { h: pt(LOW), align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: if here { on } else { item } }) { v =>
+                v.rect("d", ui.Box { w: pt(6.0), h: pt(6.0), style: dot })
+                v.spacer("g", pt(11.0), pt(1.0))
+                line(mut v, "t", source_name(key), REGULAR, 13.5, ink(TEXT), 152.0)
+                v.text_box("k", source_timing(key), pt(84.0), pt(17.0), kind)
+                v.row("c", ui.Box { w: pt(32.0), h: pt(LOW), align: .Center, justify: .Center }) { v => if here { glyph(mut v, "i", I_CHECK, 20.0, 14.0, ink(TEXT)) } }
+            }
+            v.on_click(.LyricsFrom { source: key.clone() })
+        }
+        v.row("copy", ui.Box { h: pt(LOW), align: .Center, style: item }) { v => glyph(mut v, "i", I_COPY, 32.0, 14.0, ink(DIM)); line(mut v, "t", "Copy lyrics", REGULAR, 13.5, ink(TEXT), 200.0) }
+        v.on_click(.LyricsCopy)
+    } }
+}
+
+priv fn sleep_card(mut v: ui.View<Msg>, s: State, m: Menu, at: f32, card: ui.StyleId, item: ui.StyleId) {
+    let all: Vec<(str, bool, Msg)> = [("Off", s.sleep.len() == 0, .Sleep { minutes: 0 })]
+    for n in [15u64, 30u64, 45u64, 60u64] { all.push(("$n minutes", false, .Sleep { minutes: n })) }
+    all.push(("When this song ends", s.sleep == "end", .SleepEnd))
+    let w: f32 = 212.0
+    let h = 12.0 + 36.0 * all.len().to_f32()
+    let (x, y) = beside(s, m, w, h, at)
+    v.col("sleep", ui.Box { w: pt(s.w), h: pt(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { v => v.col("card", ui.Box { w: pt(w), h: pt(h), style: card }) { v =>
+        for n in 0..all.len() {
+            let (name, here, msg) = all[n].clone()
+            v.row_ix(n, ui.Box { h: pt(36.0), align: .Center, style: item }) { v =>
+                v.row("c", ui.Box { w: pt(36.0), h: pt(36.0), align: .Center, justify: .Center }) { v => if here { glyph(mut v, "i", I_CHECK, 20.0, 16.0, ink(TEXT)) } }
+                line(mut v, "t", name, REGULAR, 14.0, ink(TEXT), 150.0)
+            }
+            v.on_click(move msg)
+        }
+    } }
+}

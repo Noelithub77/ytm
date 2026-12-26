@@ -63,7 +63,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         }
         .Refresh => { let key = s.page.clone(); s.open(key, true) }
         .Scroll { dy, t } => {
-            let z = sizes(s.room(), s.room())
+            let z = s.sizes(s.room())
             let rows = page_rows(s, z)
             let most = max0(total_h(rows) - s.tall())
             let from = between(s.scroll.get(s.page) ?? 0.0, 0.0, most)
@@ -80,7 +80,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             }
         }
         .QueueScroll { dy, t } => {
-            let most = max0(s.queue.len().to_f32() * QUEUE_ROW + 16.0 - (s.h - BAR_H - QUEUE_TOP))
+            let most = max0(s.queue.len().to_f32() * s.queue_row() + 16.0 - (s.h - BAR_H - QUEUE_TOP))
             s.queue_y = s.queue_glide.scroll(between(s.queue_y, 0.0, most), 0.0, most, dy, t.to_f64() / 1000000000.0)
         }
         .LyricsScroll { dy, t } => {
@@ -397,6 +397,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .LyricsCopy => { s.menu = .None; s.copied = s.words_text(); s.say("Lyrics copied", mut c) }
         .MenuAt { menu } => { s.menu = .Some(move menu) }
         .MenuClose => { s.menu = .None }
+        .MenuSide { what } => { if s.menu is .Some(m) { let m = m.clone(); m.place = what; s.menu = .Some(m) } }
         .PlayNext { track } => {
             s.menu = .None
             if s.queue.len() == 0 { s.play_list([track], 0, ""); return }
