@@ -1,7 +1,7 @@
-/// The Google sign-in, shared with the Rust app through its keyring entry.
+/// The Google sign-in: this app's own, in the keyring.
 namespace ytm
 
-/// `Session` in `src/webmusic.rs`, field for field: the Rust app reads what is saved here.
+/// `Session` in `src/webmusic.rs`, field for field.
 @derive(Eq, std.Json)
 struct Session {
     cookie: str = ""
@@ -99,4 +99,75 @@ test "a replaced cookie is taken in, and deletions and other sites' cookies are 
     assert s.cookie == "SID=a; SAPISID=b"
     assert s.take(" SID=c; Domain=.youtube.com; Expires=Sat, 26-Dec-2027 00:00:00 GMT; Path=/\n SIDCC=d; Domain=.youtube.com", 2026)
     assert s.cookie == "SID=c; SAPISID=b; SIDCC=d"
+}
+
+// ---- Signing in and out
+
+fn Worker.sign_in(mut w: Worker) needs { Host } {
+    if w.read_only || w.signing { return }
+    w.signing = true
+    let id = w.next
+    w.next += 1
+    w.sent.insert(id, Sent { want: .Login, url: "", body: "", signed: false, tries: 9 })
+    Host.sign_in(id)
+}
+
+/// The window closed. What it brought is tried on youtube.com, which also says which of the
+/// browser's accounts and which channel it is.
+fn Worker.came_back(mut w: Worker, said: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    w.signing = false
+    let line = said.trim()
+    if line == "cancelled" { return }
+    if !line.starts_with("cookie ") { tell(news, .Failed { key: "", why: if line.starts_with("failed ") { line[7..line.len()].clone() } else { "The sign-in window didn't open" } }); return }
+    let cookie = line[7..line.len()].clone()
+    w.send(Sent { want: .Known { cookie: cookie.clone() }, url: "https://www.youtube.com/results?search_query=", body: "", head: "User-Agent: $CHROME\nCookie: $cookie\n", signed: false, tries: 0 })
+}
+
+fn session_of(cookie: str, page: str) -> Session {
+    if !page.contains("\"USER_SESSION_ID\":\"") { return Session {} }
+    // "<page>||<user>" for a brand channel, "<user>||" for the account's own.
+    let sync = cut_out(page, "\"datasyncId\":\"", "\"")
+    let bar = sync.find("||") ?? sync.len()
+    let brand = bar + 2 < sync.len()
+    let visitor = cut_out(page, "\"VISITOR_DATA\":\"", "\"").replace("\\u003d", "=")
+    Session {
+        cookie: cookie.clone(), session_index: (std.num.parse_u64(cut_out(page, "\"SESSION_INDEX\":\"", "\"")) ?? 0).to_u32()
+        page_id: if brand { .Some(sync[0..bar].clone()) } else { .None }, visitor_data: if visitor.len() > 0 { .Some(visitor) } else { .None }
+    }
+}
+
+fn Worker.known(mut w: Worker, cookie: str, page: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    let s = session_of(cookie, page)
+    if !s.signed_in() { tell(news, .Failed { key: "", why: "YouTube didn't recognise that sign-in" }); return }
+    s.cache_id = "blood-${now_s()}"
+    if Host.secret_save(0, std.json.encode(s)) == 0 { tell(news, .Failed { key: "", why: "The sign-in couldn't be saved in the keyring" }); return }
+    // They're new: the first renewal can wait its turn.
+    let _ = Host.store_put("rotated", "1")
+    w.become(s, news)
+}
+
+fn Worker.sign_out(mut w: Worker, news: std.sync.Channel<News>) needs { Host } {
+    if w.read_only { return }
+    let _ = Host.secret_save(0, "")
+    w.become(Session {}, news)
+}
+
+/// Everything from here on is for another account, another channel or nobody.
+fn Worker.become(mut w: Worker, s: Session, news: std.sync.Channel<News>) needs { Host } {
+    w.session = s.clone()
+    // What's still on its way belongs to whoever it was before.
+    w.sent = Map.new<u64, Sent>()
+    w.shelf.busy = 0
+    for key in ["home", "liked", "history", "library:playlists", "library:albums", "library:artists", "library:podcasts", "account"] { let _ = Host.store_put(key, "") }
+    tell(news, .SignedIn { yes: s.signed_in() })
+    let page: str = if s.page_id is .Some(x) { x.clone() } else { "" }
+    tell(news, .Switched { page })
+}
+
+test "who a sign-in is for: a brand channel by its page, the account's own by none" {
+    let page = "x\"USER_SESSION_ID\":\"1\",\"SESSION_INDEX\":\"2\",\"VISITOR_DATA\":\"Cg%3D\\u003d\",\"datasyncId\":\"SYNC\"y"
+    let own = session_of("SAPISID=a", page.replace("SYNC", "123||"))
+    assert own.page_id == .None && own.session_index == 2 && own.visitor_data == .Some("Cg%3D=")
+    assert session_of("SAPISID=a", page.replace("SYNC", "77||123")).page_id == .Some("77")
+    assert !session_of("SAPISID=a", "<html>signed out</html>").signed_in()
 }

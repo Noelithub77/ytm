@@ -363,6 +363,8 @@ enum Msg {
     Mini
     Twin
     Channel { page: str }
+    SignIn
+    SignOut
     BrainzText { text: str }
     BrainzDo
     Hide

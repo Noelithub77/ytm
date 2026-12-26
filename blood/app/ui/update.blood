@@ -29,6 +29,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             match what {
                 "play" => s.play_pause()
                 "now" => { if s.now || s.queue.len() > 0 { s.now = !s.now; s.lyrics_home() } }
+                "rail" => { s.rail = !s.rail; s.sliding = ""; s.save = true }
                 "queue" => { s.queue_open = !s.queue_open; s.sliding = ""; s.save = true }
                 "full" => c.fullscreen()
                 "refresh" => { let key = s.page.clone(); s.open(key, true) }
@@ -351,6 +352,8 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .Paste => s.paste = true
         .Mini => { s.mini = !s.mini; s.resize = true; s.menu = .None; s.sheet = Sheet {}; s.suggest = false; c.focus(ui.Id.none()) }
         .Twin => s.swap_twin()
+        .SignIn => { s.menu = .None; s.asks.push(.SignIn) }
+        .SignOut => { s.menu = .None; s.asks.push(.SignOut) }
         .Channel { page } => { s.menu = .None; if page != s.channel { s.asks.push(.Channel { page }) } }
         .BrainzText { text } => { s.brainz_text = text; s.brainz_why = "" }
         .BrainzDo => {
@@ -570,16 +573,19 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
         .GoTo { key } => s.go(key)
         .Channels { all, on } => { s.channels = all; s.channel = on }
         .Switched { page } => {
+            for x in s.channels { if x.id == page && s.signed_in { s.say("Now on ${x.name}", mut c) } }
             s.channel = page
+            s.account = Link {}
+            s.channels = []
             let place = s.page.clone()
             s.pages = Map.new<str, Page>()
             s.liked = Map.new<str, bool>()
             s.edits += 1
             for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: true }) }
             s.asks.push(.Account)
+            s.asks.push(.Channels)
             s.asks.push(.Files)
             s.open(place, true)
-            for x in s.channels { if x.id == s.channel { s.say("Now on ${x.name}", mut c) } }
         }
         .Brainz { name, why } => { s.brainz = name; s.brainz_why = why; if s.brainz.len() > 0 { s.brainz_text = "" } }
         .Files { ids } => { s.files = Map.new<str, str>(); for x in ids { s.files.insert(x.name.clone(), x.id.clone()) }; s.save_liked() }
@@ -596,10 +602,8 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             if key.len() == 0 { s.say(why, mut c) } else { s.failed.insert(key, why) }
         }
         .SignedIn { yes } => {
-            // Signed in while open: the account's pages come in now.
-            if yes && !s.signed_in { s.asks.push(.Account); for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: true }) } }
+            if !yes && s.signed_in { s.say("Not signed in. The account menu has Sign in.", mut c) }
             s.signed_in = yes
-            if !yes { s.say("Sign in with the Rust app first. Both share one login.", mut c) }
         }
         .Suggest { text, words, hits } => {
             if text != s.query.trim() { return false }

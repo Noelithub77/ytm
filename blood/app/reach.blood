@@ -146,19 +146,14 @@ fn Worker.ask_channels(mut w: Worker) needs { Host, std.sys.Clock } {
     w.session.page_id = page
 }
 
-/// Acts as another channel from now on. The Rust app reads the same sign-in, and follows.
+/// Acts as another channel from now on.
 fn Worker.switch_channel(mut w: Worker, page: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
     if w.read_only { return }
     let s = Session.load()
     if !s.signed_in() { return }
     s.page_id = if page.len() > 0 { .Some(page.clone()) } else { .None }
     if Host.secret_save(0, std.json.encode(s)) == 0 { tell(news, .Failed { key: "", why: "The channel couldn't be saved" }); return }
-    w.session = s
-    // What's still on its way belongs to the channel before.
-    w.sent = Map.new<u64, Sent>()
-    w.shelf.busy = 0
-    for key in ["home", "liked", "history", "library:playlists", "library:albums", "library:artists", "account"] { let _ = Host.store_put(key, "") }
-    tell(news, .Switched { page: page.clone() })
+    w.become(s, news)
 }
 
 // ---- ListenBrainz

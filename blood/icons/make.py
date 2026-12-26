@@ -16,9 +16,8 @@ glyf, hmtx, em = font["glyf"], font["hmtx"], font["head"].unitsPerEm
 like = font.getBestCmap()[0xE0F5]
 advance = hmtx[like][0]
 k = em / 24
-# The 24 grid sits as Lucide's own glyphs do: its middle on the middle of the em box.
-g = glyf[like]
-mid_y = (g.yMax + g.yMin) / 2
+# The 24 grid fills the em box, as Lucide's own does.
+mid_y = em / 2
 
 
 def at(x, y):
@@ -102,6 +101,11 @@ for code, draw in ICONS.items():
     hmtx[name] = (advance, glyf[name].xMin)
     for table in font["cmap"].tables:
         table.cmap[code] = name
+# Lucide's metrics say every shape starts at the left edge, and FreeType takes their word for
+# it and draws it there: a narrow one like the menu's dots ends up far left of its middle.
+for name in order:
+    if getattr(glyf[name], "numberOfContours", 0):
+        hmtx[name] = (hmtx[name][0], glyf[name].xMin)
 font.setGlyphOrder(order)
 font["maxp"].numGlyphs = len(order)
 font.save(sys.argv[2])

@@ -34,7 +34,6 @@ void ytmh_stop(void);
 uint64_t ytmh_rust_file(const uint8_t *name, size_t n, uint8_t *out, size_t cap); uint64_t ytmh_gpu_us(void);
 int32_t ytmh_readable(const uint8_t *path, size_t n);
 uint64_t ytmh_work(void);
-int32_t ytmh_twin(void); // 1: the Rust app is running
 uint64_t ytmh_cpu_us(void); // this thread's own work so far, for timing frames
 int32_t ytmh_wake_fd(void); // readable whenever the UI has something to look at
 void ytmh_wake(void);
@@ -54,6 +53,7 @@ int32_t ytmh_reply_wait(HostEvent *out);          // waits; 0 once stopped
 void ytmh_fetch(uint64_t id, const uint8_t *fields, size_t n);
 int32_t ytmh_remove(const uint8_t *path, size_t n);
 void ytmh_browser_check(uint64_t id); // Better Lyrics' own page in a web view, by the Rust app; its answer comes as a reply
+void ytmh_sign_in(uint64_t id); // the same for the Google sign-in window: "cookie …"
 void ytmh_ask(void); // makes reply_wait return HOST_ASK: the UI has something for the worker
 uint64_t ytmh_reply_take(uint8_t *out, size_t n); // the reply just waited for
 

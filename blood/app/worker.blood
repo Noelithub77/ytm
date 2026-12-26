@@ -60,6 +60,9 @@ pub enum Ask {
     Holding { id: str }
     Credits { id: str }
     Account
+    /// Opens Google's sign-in, or forgets the one there is.
+    SignIn
+    SignOut
 }
 
 /// `of`: the length of the cut it was marked on, 0 when unknown.
@@ -132,6 +135,9 @@ enum Want {
     /// Better Lyrics' browser check, then the pass it buys.
     Check
     Pass
+    /// The sign-in window, then who the cookies it brought belong to.
+    Login
+    Known { cookie: str }
     Mean { all: Meanings, step: str }
     ChartList { key: str }
     Chart { key: str, list: str }
@@ -178,6 +184,7 @@ struct Worker {
     /// What Apple Music's web player signs its requests with.
     apple: str = ""
     brainz_busy: bool = false
+    signing: bool = false
     save_as: str = "aac"
     save_words: bool = true
     /// Test runs never write to the account, nor use its login: one renewed from too many
@@ -407,6 +414,8 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         .Other { track } => w.call("next", "\"videoId\":${q(track.id)},\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Other { track })
         .Resolve { url } => w.call("navigation/resolve_url", "\"url\":${q(url)}", false, .Resolve)
         .Elsewhere => { if w.session.signed_in() { w.call("next", "\"watchNextType\":\"WATCH_NEXT_TYPE_GET_QUEUE\",\"queueContextParams\":\"\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Elsewhere) } }
+        .SignIn => w.sign_in()
+        .SignOut => w.sign_out(news)
         .Channels => w.ask_channels()
         .Channel { page } => w.switch_channel(page, news)
         .BrainzConnect { token } => w.brainz_connect(token, news)
@@ -467,7 +476,6 @@ priv fn Worker.keep_cookies(mut w: Worker, lines: str) needs { Host, std.sys.Clo
     let year = 1970 + now_s() / 31_556_952
     if !w.session.take(lines, year) { return }
     let latest = Session.load()
-    if !latest.signed_in() { return }
     if latest.cache_id != w.session.cache_id { w.session = latest; return }
     let _ = latest.take(lines, year)
     w.session = latest
@@ -487,11 +495,10 @@ fn Worker.upkeep(mut w: Worker) needs { Host, std.sys.Clock } {
     let now = now_s()
     if !w.read_only && now - w.rotated_at > 60 {
         w.rotated_at = now
-        // The entry's cookies are the latest: the Rust app renews them too, and it alone
-        // while it runs. Opening the app again soon doesn't renew them again.
+        // Opening the app again soon doesn't renew them again.
         w.session = Session.load()
         let age = Host.store_age("rotated")
-        if !w.session.signed_in() || (age >= 0 && age < ROTATE_S.to_i64()) || Host.twin() == 1 { return }
+        if !w.session.signed_in() || (age >= 0 && age < ROTATE_S.to_i64()) { return }
         let _ = Host.store_put("rotated", "1")
         w.send(Sent { want: .Rotate, url: "https://accounts.youtube.com/RotateCookies", body: "[000,\"-0000000000000000000\"]", signed: false, tries: 0 })
     }
@@ -523,7 +530,8 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
     match move s.want {
         .Page { key } => {
             if !ok { tell(news, .Failed { key, why: failure(ev.status) }); return }
-            if s.signed && logged_out(v) { tell(news, .SignedIn { yes: false }) }
+            // What was kept of the account's pages stays, over an answer meant for nobody.
+            if s.signed && logged_out(v) { tell(news, .SignedIn { yes: false }); return }
             let page = parse_page(key, v)
             if key == "history" { once_each(mut page) }
             w.arrived(key, move page, news)
@@ -630,6 +638,8 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             tell(news, .Skips { id, all })
         }
         .Check => w.check_done(body)
+        .Login => w.came_back(body, news)
+        .Known { cookie } => w.known(cookie, if ok { body } else { "" }, news)
         .Pass => { if ok { w.pass_in(v) } }
         .Mean { all, step } => w.meant(all, step, ok, v, news)
         .Tracking => {
@@ -720,7 +730,6 @@ fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, read_only: bo
     tell(news, .SignedIn { yes: w.session.signed_in() })
     w.upkeep()
     let ev = HostEvent {}
-    let signed = w.session.signed_in()
     while Host.reply_wait(mut ev) != 0 {
         if ev.kind == 1 {
             let b = Vec.filled<u8>(ev.len + ev.extra_len.to_u64(), 0)
@@ -731,6 +740,5 @@ fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, read_only: bo
         }
         loop { if move asks.try_recv() is .Ok(a) { w.ask(move a, news) } else { break } }
         w.upkeep()
-        if w.session.signed_in() != signed { signed = !signed; tell(news, .SignedIn { yes: signed }) }
     }
 }

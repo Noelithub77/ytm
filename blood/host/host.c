@@ -1,5 +1,4 @@
 #include "host.h"
-#include <dirent.h>
 #include <inttypes.h>
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
@@ -115,23 +114,6 @@ int32_t ytmh_readable(const uint8_t *path, size_t n) {
     return access(p, R_OK) == 0;
 }
 
-// The Rust app shares the login and renews it itself.
-int32_t ytmh_twin(void) {
-    DIR *d = opendir("/proc");
-    int found = 0;
-    for (struct dirent *e; d && !found && (e = readdir(d));) {
-        if (*e->d_name < '1' || *e->d_name > '9') continue;
-        char path[300], name[32] = "";
-        snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
-        FILE *f = fopen(path, "re");
-        if (!f) continue;
-        if (fgets(name, sizeof name, f)) found = !strcmp(name, "ytm-rs\n");
-        fclose(f);
-    }
-    if (d) closedir(d);
-    return found;
-}
-
 uint64_t ytmh_cpu_us(void) {
     struct timespec t;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
@@ -174,7 +156,8 @@ static const SecretSchema *schema(void) {
     return &s;
 }
 #define ENTRY(user) "service", "ytm-rs", "username", user, NULL
-static const char *const USERS[] = { "google session", "listenbrainz" };
+// The Rust app has a sign-in of its own, "google session": two apps renewing one end it.
+static const char *const USERS[] = { "blood google session", "listenbrainz" };
 
 uint64_t ytmh_secret_load(uint32_t which, uint8_t *out, size_t n) {
     GError *e = NULL;
@@ -189,8 +172,8 @@ uint64_t ytmh_secret_load(uint32_t which, uint8_t *out, size_t n) {
     return got;
 }
 
-// Changes the secret of the entry that is there, so its other attributes stay as they are
-// and the Rust app keeps finding it. The sign-in itself is never created here, or removed.
+// Changes the secret of the entry that is there, so its other attributes stay as they are,
+// or makes one. No secret removes it.
 int32_t ytmh_secret_save(uint32_t which, const uint8_t *s, size_t n) {
     GError *e = NULL;
     GHashTable *a = secret_attributes_build(schema(), ENTRY(USERS[which]));
@@ -198,8 +181,8 @@ int32_t ytmh_secret_save(uint32_t which, const uint8_t *s, size_t n) {
     int32_t ok = 0;
     SecretValue *v = secret_value_new((const char *)s, (gssize)n, "application/octet-stream");
     if (items && n) ok = secret_item_set_secret_sync(items->data, v, NULL, &e);
-    else if (items && which) ok = secret_item_delete_sync(items->data, NULL, &e);
-    else if (n && which && !e) {
+    else if (items) ok = secret_item_delete_sync(items->data, NULL, &e);
+    else if (n && !e) {
         g_hash_table_replace(a, g_strdup("target"), g_strdup("default"));
         ok = secret_service_store_sync(NULL, NULL, a, SECRET_COLLECTION_DEFAULT, "ytm-rs", v, NULL, &e);
     }

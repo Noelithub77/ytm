@@ -217,7 +217,8 @@ fn row_view(mut v: ui.View<Msg>, s: State, z: Sizes, r: Row) {
         .Wait { n } => wait_row(mut v, n)
         .Note => {
             let why = s.failed.get(s.page) ?? (if s.shown.on || s.page.starts_with("search") || s.page == "settings" { "Nothing found." } else { "Nothing here yet." })
-            v.col("n", ui.Box { h: pt(r.h), justify: .Center }) { v => line(mut v, "t", why, MEDIUM, 14.0, ink(DIM), z.w) }
+            let ours = s.page == "liked" || s.page == "history" || s.page.starts_with("library")
+            v.col("n", ui.Box { h: pt(r.h), justify: .Center }) { v => if ours && !s.signed_in { pill(mut v, "in", "Sign in", true, .SignIn) } else { line(mut v, "t", why, MEDIUM, 14.0, ink(DIM), z.w) } }
         }
     }
 }

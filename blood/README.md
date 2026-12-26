@@ -1,6 +1,6 @@
 # The Blood version
 
-The same app as the Rust one beside it, written in [Blood](https://github.com/anomalyco/blood) with its native `ui` package. It installs next to the Rust app, signs in with the same saved login and starts with its settings.
+The same app as the Rust one beside it, written in [Blood](https://github.com/anomalyco/blood) with its native `ui` package. It installs next to the Rust app, has a sign-in of its own and starts with its settings.
 
 ## Commands
 
@@ -61,7 +61,7 @@ The screen is 165 Hz and wired to the Intel GPU, so a frame has 6 ms.
 3. Install clang, `mpv`, `gdk-pixbuf2`, `libsecret`, `curl`, `sqlite` and Noto fonts.
 4. Run `../ops blood`.
 
-The login is one entry in the keyring that both apps use, and Google ends a session whose cookies are renewed too often or from two places. So Blood renews them at most every ten minutes, counted across restarts, and not at all while the Rust app runs. Test runs (`./shoot`) don't load the login: they show the account's pages as last kept.
+The login is Blood's own keyring entry, "blood google session", never the Rust app's: Google ends a session that is renewed too often or from two places. "Sign in" in the account menu opens `ytm-login` (`host/login/`), a small WebKitGTK window in a process of its own that hands back the cookies and keeps nothing on disk. The cookies are renewed at most every ten minutes, counted across restarts. Test runs (`./shoot`) don't load the login: they show the account's pages as last kept.
 
 Whatever is drawn from the state alone goes in a `begin_memo` stamped with `State.epoch`, which everything but scrolling moves on. A spring inside one stops it from being reused, so keep springs out of rows.
 

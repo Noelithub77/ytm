@@ -96,6 +96,9 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     v.key(.Tab, ctrl, .Step { by: 1 })
     v.key(.Tab, ui.Mods { cmd: true, shift: true }, .Step { by: -1 })
     v.key(ch('q'), none, .Press { what: "queue" })
+    v.key(ch('s'), alt, .Press { what: "rail" })
+    v.key(ch('d'), alt, .Press { what: "queue" })
+    v.key(ch('x'), alt, .Press { what: "now" })
     v.key(ch('q'), ctrl, .Quit)
     v.key(ch('m'), ctrl, .Mini)
     v.key(ch('r'), ctrl, .Press { what: "refresh" })
@@ -526,11 +529,12 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         return items
     }
     if m.kind == "me" {
-        items.push((I_USER, if s.account.name.len() > 0 { s.account.name.clone() } else if s.signed_in { "Signed in" } else { "Not signed in" }, .MenuClose))
+        if s.signed_in { items.push((I_USER, if s.account.name.len() > 0 { s.account.name.clone() } else { "Signed in" }, .MenuClose)) } else { items.push((I_USER, "Sign in", .SignIn)) }
         if s.channels.len() > 1 { for x in s.channels { items.push((if x.id == s.channel { I_CHECK } else { " " }, x.name.clone(), .Channel { page: x.id.clone() })) } }
         items.push(("", "", .Nothing))
         items.push((I_HISTORY, "History", .Go { key: "history" }))
         items.push((I_GEAR, "Settings", .Go { key: "settings" }))
+        if s.signed_in { items.push(("", "", .Nothing)); items.push((" ", "Sign out", .SignOut)) }
         return items
     }
     if m.kind == "list" {
