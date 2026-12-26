@@ -8,7 +8,10 @@ fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
 }
 
 priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
-    if !(msg is .Tick) && !(msg is .Wake) { s.dirty = true }
+    match msg {
+        .Tick | .Wake | .Scroll { .. } | .QueueScroll { .. } | .SideScroll { .. } | .LyricsScroll { .. } | .AsideScroll { .. } => {}
+        _ => { s.dirty = true; s.epoch += 1 }
+    }
     match move msg {
         .Wake | .Nothing => {}
         .Tick => { s.beat += if s.now && s.on("visualizer") { 0.016 } else { 0.033 }; s.fading = s.fading.saturating_sub(1) }
@@ -65,7 +68,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             let from = between(s.scroll.get(s.page) ?? 0.0, 0.0, most)
             let to = s.glide.scroll(from, 0.0, most, dy, t.to_f64() / 1000000000.0)
             s.scroll.insert(s.page.clone(), to)
-            s.sliding = ""
+            if s.sliding.len() > 0 { s.sliding = ""; s.epoch += 1 }
             if to > most - 900.0 && s.more_asked != s.page {
                 if s.pages.get_view(s.page) is .Some(p) {
                     if p.more.len() > 0 {
@@ -328,7 +331,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         }
         .Shuffle => s.set_shuffle(!s.shuffle)
         .Repeat => { s.repeat = match s.repeat { .Off => .All, .All => .One, .One => .Off }; s.save = true }
-        .Like { track } => { s.menu = .None; s.like(track, mut c) }
+        .Like { track } => { s.menu = .None; s.popped = track.id.clone(); s.popping = true; s.like(track, mut c) }
         .LikePlaying => { if s.song() is .Some(t) { s.like(t, mut c) } }
         .PinPlaying => { if s.song() is .Some(t) { let on = !s.is_pinned(t.id); s.set_pin(true, t.id, on, mut c) } }
         .Now { open } => { if !open || s.queue.len() > 0 { s.now = open; s.lyrics_home() } }
@@ -592,7 +595,12 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
         .Failed { key, why } => {
             if key.len() == 0 { s.say(why, mut c) } else { s.failed.insert(key, why) }
         }
-        .SignedIn { yes } => { s.signed_in = yes; if !yes { s.say("Sign in with the Rust app first. Both share one login.", mut c) } }
+        .SignedIn { yes } => {
+            // Signed in while open: the account's pages come in now.
+            if yes && !s.signed_in { s.asks.push(.Account); for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: true }) } }
+            s.signed_in = yes
+            if !yes { s.say("Sign in with the Rust app first. Both share one login.", mut c) }
+        }
         .Suggest { text, words, hits } => {
             if text != s.query.trim() { return false }
             s.words = [words[i].clone() for i in 0..min_u(words.len(), 6)]

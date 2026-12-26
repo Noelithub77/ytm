@@ -186,6 +186,14 @@ struct State {
     fading: u32 = 0
     /// Whether anything but time passed since the last turn.
     dirty: bool = true
+    /// Counts what changed other than by scrolling. What's drawn from the state alone is drawn
+    /// again only when this moves (`View.begin_memo`).
+    epoch: u64 = 1
+    /// Pictures may have come into view.
+    looked: bool = false
+    /// The song whose heart was just pressed, whose row alone animates it, and whether it has yet to start.
+    popped: str = ""
+    popping: bool = false
     turn: u64 = 0
     /// Every setting's value, by its key (settings.blood).
     set: Map<str, str>

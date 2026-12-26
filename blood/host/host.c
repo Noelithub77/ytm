@@ -115,6 +115,23 @@ int32_t ytmh_readable(const uint8_t *path, size_t n) {
     return access(p, R_OK) == 0;
 }
 
+// The Rust app shares the login and renews it itself.
+int32_t ytmh_twin(void) {
+    DIR *d = opendir("/proc");
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+        if (*e->d_name < '1' || *e->d_name > '9') continue;
+        char path[300], name[32] = "";
+        snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
+        FILE *f = fopen(path, "re");
+        if (!f) continue;
+        if (fgets(name, sizeof name, f)) found = !strcmp(name, "ytm-rs\n");
+        fclose(f);
+    }
+    if (d) closedir(d);
+    return found;
+}
+
 uint64_t ytmh_cpu_us(void) {
     struct timespec t;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);

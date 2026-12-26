@@ -19,6 +19,8 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
 
 /// What the loop keeps to itself: pictures on their way, and what was last sent out.
 struct Loop {
+    /// The song, its place and whether it played, when last looked.
+    now: str = ""
     names: Map<u64, str>
     next_image: u64 = 1
     said: str = ""
@@ -169,7 +171,7 @@ priv fn Loop.arrivals(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>)
         if oldest.len() == 0 { break }
         if s.pics.remove(oldest) is .Some(p) { if p.image is .Some(id) { r.with_window(.Main) { mut w => w.release_image(id) } } }
     }
-    if fresh { r.invalidate(.Main) }
+    if fresh { s.epoch += 1; r.invalidate(.Main) }
 }
 
 /// Moves what is scrolling on by one frame. Frames start a little early or late but are shown
@@ -194,7 +196,7 @@ priv fn Loop.glides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) n
     if pull != 0.0 { s.pull(pull * dt) }
     // The pictures coming into view.
     l.glided += 1
-    if l.glided % 8 == 0 { s.dirty = true }
+    if l.glided % 8 == 0 { s.looked = true }
     r.invalidate(.Main)
 }
 
@@ -229,7 +231,7 @@ priv fn Loop.slides(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>) n
     }
     let x = [t.sample(now).x for t in l.tracks]
     if s.side_w != x[0] || s.queue_w != x[1] || s.now_x != x[2] { moving = true; s.side_w = x[0]; s.queue_w = x[1]; s.now_x = x[2] }
-    if moving { r.invalidate(.Main) }
+    if moving { s.epoch += 1; r.invalidate(.Main) }
 }
 
 /// The background's pieces of the window: x, y, width, height, and how dark a pane it lies under.
@@ -342,7 +344,8 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
     l.sings(mut s, mut r)
     l.glides(mut s, mut r)
     l.slides(mut s, mut r)
-    if s.dirty { l.pictures(mut s, mut r) }
+    if s.dirty || s.looked { l.pictures(mut s, mut r) }
+    s.looked = false
     l.arrivals(mut s, mut r)
     l.skies(mut s, mut r)
     if s.asks.len() > 0 {
@@ -364,6 +367,10 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
     if s.copied.len() > 0 { let text = s.copied.clone(); s.copied = ""; r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
     let second = s.position().to_u64()
     if s.dirty || second != l.second { l.second = second; l.tell(s); l.presence(mut s) }
+    // Songs change by themselves too, without a message.
+    let now = "${s.generation} ${s.at} ${s.playing}"
+    if s.dirty || now != l.now { s.epoch += 1; l.now = now.clone() }
+    if s.popping { s.popping = false; s.epoch += 1; r.invalidate(.Main) }
     s.dirty = false
     // The queue and place in the song, every few seconds at most.
     l.ticks += 1

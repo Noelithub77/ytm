@@ -10,8 +10,15 @@ const TOUCH: f32 = 2.5
 const TAU_NOTCH: f32 = 0.06
 /// Just enough to spread the touchpad's 100 to 140 moves a second over 165 frames.
 const TAU_TOUCH: f32 = 0.01
-const TAU_COAST: f32 = 0.25
-const TOP_SPEED: f32 = 15000.0
+const TAU_COAST: f32 = 0.32
+const TOP_SPEED: f32 = 20000.0
+/// Fingers up to the first speed (their points a second) move the page as far as they go, for
+/// placing it; faster ones ever further, up to `GAIN` times at the second.
+const SLOW: f32 = 250.0
+const FAST: f32 = 1800.0
+const GAIN: f32 = 2.4
+/// Notches this close together speed up, each by a quarter, up to three times.
+const QUICK: f64 = 0.09
 /// The toolkit doesn't say when fingers lift: this long without a move means they have.
 const LIFTED: f32 = 0.014
 /// A pause that ends a scroll.
@@ -31,6 +38,17 @@ struct Glide {
     quiet: f32 = 0.0
     wheel: bool = false
     last: f64 = -1.0
+    /// How fast the fingers go, smoothed, and how many quick notches there were in a row.
+    pace: f32 = 0.0
+    run: f32 = 0.0
+    /// The speed a new swipe took the page over at, which its own throw adds to.
+    carried: f32 = 0.0
+}
+
+/// How much further than the fingers the page goes.
+priv fn gain(pace: f32) -> f32 {
+    let x = between((pace - SLOW) / (FAST - SLOW), 0.0, 1.0)
+    1.0 + (GAIN - 1.0) * x
 }
 
 fn size_of(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
@@ -47,16 +65,23 @@ fn Glide.scroll(mut g: Glide, to: f32, least: f32, most: f32, dy: f32, t: f64) -
     if fresh || g.swipe.len() == 0 { g.wheel = whole || (g.wheel && !fresh) }
     if g.wheel {
         let from = if g.coasting || g.left * dy < 0.0 { shown } else { to }
-        let next = between(from + dy / NOTCH_IN * NOTCH, least, most)
+        g.run = if since < QUICK && g.left * dy > 0.0 { between(g.run + 1.0, 0.0, 8.0) } else { 0.0 }
+        let next = between(from + dy / NOTCH_IN * NOTCH * (1.0 + g.run * 0.25), least, most)
         g.left = next - shown
         g.tau = TAU_NOTCH
         g.coasting = false
         g.swipe = []
         return next
     }
-    let d = dy * TOUCH
+    if fresh && !g.coasting { g.carried = 0.0 }
+    let speed = size_of(dy) / between(since.to_f32(), 0.004, 0.03)
+    g.pace = if fresh || g.swipe.len() == 0 { min_f(speed.to_f64(), SLOW.to_f64()).to_f32() } else { g.pace + (speed - g.pace) * 0.25 }
+    let far = dy * TOUCH * gain(g.pace)
+    let d = far
     let from = to
     if g.coasting {
+        let going = g.left / max2(g.tau, 0.01)
+        g.carried = if going * dy > 0.0 { going } else { 0.0 }
         from = shown
         // The fingers hadn't lifted after all: what was coasted meanwhile was part of this move.
         let gone = shown - g.began
@@ -65,7 +90,7 @@ fn Glide.scroll(mut g: Glide, to: f32, least: f32, most: f32, dy: f32, t: f64) -
     }
     if fresh { g.swipe = [] }
     g.swipe = [m for m in g.swipe if m.0 > t - PAUSE]
-    g.swipe.push((t, dy * TOUCH))
+    g.swipe.push((t, far))
     g.touched = true
     let next = between(from + d, least, most)
     g.left = next - shown
@@ -93,7 +118,10 @@ fn Glide.step(mut g: Glide, to: f32, least: f32, dt: f32) -> f32 {
         if g.quiet > LIFTED && !g.coasting {
             // The slower of the two: fingers that stopped before lifting don't throw the page.
             let (a, b) = (g.speed(0.05), g.speed(PAUSE))
-            let v = between(if size_of(a) < size_of(b) { a } else { b }, -TOP_SPEED, TOP_SPEED)
+            let own = if size_of(a) < size_of(b) { a } else { b }
+            // Flicked again on the way, it goes on faster.
+            let v = between(if size_of(own) > 600.0 && own * g.carried > 0.0 { own + g.carried * 0.6 } else { own }, -TOP_SPEED, TOP_SPEED)
+            g.carried = 0.0
             g.swipe = []
             next = between(to + v * TAU_COAST, least, g.most)
             let left = g.left + next - to

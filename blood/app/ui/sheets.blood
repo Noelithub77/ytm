@@ -332,8 +332,8 @@ priv fn palette_view(mut v: ui.View<Msg>, s: State, w: f32) {
 fn suggest_view(mut v: ui.View<Msg>, s: State) {
     if !s.suggest || s.now || s.words.len() + s.hits.len() == 0 { return }
     let main = s.w - s.side_w - s.queue_w
-    let w = between(main - 240.0, 120.0, 560.0)
-    let x = s.side_w + PAD + 120.0
+    let (sx, w) = search_place(s, main)
+    let x = s.side_w + sx
     let over = v.style(ui.Style { overlay: true, blocks_input: true })
     let card = v.style(ui.Style { overlay: true, bg: .Some(ink(MENU)), radius: 16.0, border_w: 1.0, border: .Some(glass(0.08)), pad: ui.Insets.all(6.0), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.5, fade_enter: true, fade_exit: true, enter_dy: -6.0 })
     v.col("suggest", ui.Box { w: pt(s.w), h: pt(s.h) }) { v =>

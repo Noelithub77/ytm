@@ -23,14 +23,35 @@ priv fn swipe(moves: u64, dy: f32, held_ms: u64) -> (f32, f32, f32) {
 test "flick coasts on and never turns back" {
     let (back, lifted, whole) = swipe(12, 10.0, 0)
     assert back < 0.01
-    // 25 points every 7 ms: 300 by hand, then a quarter of a second at that speed.
-    assert lifted > 200.0 && lifted < 330.0
-    assert whole > 1050.0 && whole < 1250.0
+    // Further than the 300 the fingers went, and on for more than twice that.
+    assert lifted > 330.0 && lifted < 700.0
+    assert whole > 1500.0 && whole < 2700.0
+}
+
+test "slow fingers move the page exactly as far as they go" {
+    // 1.5 points every 7 ms, let go at rest.
+    let (_, _, whole) = swipe(60, 1.5, 80)
+    assert whole > 222.0 && whole < 228.0
 }
 
 test "fingers that rest before lifting throw nothing" {
-    let (_, _, whole) = swipe(12, 10.0, 80)
-    assert whole > 295.0 && whole < 315.0
+    let (back, lifted, whole) = swipe(12, 10.0, 80)
+    assert back < 0.01 && whole - lifted < 80.0
+}
+
+test "a second flick goes on faster than the first" {
+    let g = Glide {}
+    let to: f32 = 0.0
+    let peaks: Vec<f32> = [0.0, 0.0]
+    let n: u64 = 0
+    for f in 0..80 {
+        let t = f.to_f32() * 6.06
+        // Two flicks of 12 moves, 250 ms apart.
+        while n < 24 && (n % 12).to_f32() * 7.0 + (if n >= 12 { 250.0 } else { 0.0 }) <= t { to = g.scroll(to, 0.0, 100000.0, 10.0, ((n % 12).to_f64() * 7.0 + (if n >= 12 { 250.0f64 } else { 0.0f64 })) / 1000.0); n += 1 }
+        to = g.step(to, 0.0, 0.00606)
+        if g.coasting { let k: u64 = if n > 12 { 1 } else { 0 }; peaks[k] = max2(peaks[k], g.left / g.tau) }
+    }
+    assert peaks[0] > 1000.0 && peaks[1] > peaks[0] * 1.2
 }
 
 test "a notch goes seventy points and eases" {

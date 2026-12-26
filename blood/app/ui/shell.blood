@@ -160,7 +160,7 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, w: f32) {
             let lit = v.style(ui.Style { bg: .Some(glass(0.1)), radius: 10.0, opacity: v.spring("lit", if here { 1.0 } else { 0.0 }, motion.SWIFT) })
             // One highlight that travels to the page chosen.
             v.col("m", ui.Box { pad: ui.Insets { left: 0.0, top: mark, right: 0.0, bottom: 0.0 } }) { v => v.rect("r", ui.Box { w: pt(row_w), h: pt(42.0), style: lit }) }
-            v.col("items", ui.Box { w: pt(row_w) }) { v =>
+            v.col_rev("items", s.epoch, ui.Box { w: pt(row_w) }) { v =>
                 for i in 0..6 {
                     let (key, name, icon, cap, _) = NAV[i]
                     let show = if i == 1 { open } else { 1.0 }
@@ -245,6 +245,15 @@ priv fn rail_tip(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+/// Where the search box starts in a top bar `w` wide, and its width: beside the buttons, or in
+/// the middle, or as near to it as what's beside it leaves.
+fn search_place(s: State, w: f32) -> (f32, f32) {
+    let fw = between(w - 240.0, 120.0, 560.0)
+    let beside = PAD + 120.0
+    let mid = if s.on("centered_search_bar") { between((w - fw) * 0.5, 0.0, max0(w - fw - EDGE - 48.0)) } else { 0.0 }
+    (if mid > beside + 4.0 { mid } else { beside }, fw)
+}
+
 priv fn top_bar(mut v: ui.View<Msg>, s: State, w: f32) {
     v.row("top", ui.Box { w: pt(w), h: pt(TOP_H), align: .Center, gap: 4.0, pad: ui.Insets { left: PAD, top: 6.0, right: EDGE, bottom: 0.0 } }) { v =>
         button(mut v, "back", I_LEFT, 36.0, 20.0, if s.back.len() > 0 { ink(DIM) } else { glass(0.16) }, .Back)
@@ -252,9 +261,9 @@ priv fn top_bar(mut v: ui.View<Msg>, s: State, w: f32) {
         button(mut v, "re", I_REFRESH, 36.0, 18.0, ink(DIM), .Refresh)
         let box = v.style(ui.Style { bg: .Some(glass(0.09)), hover_bg: .Some(glass(0.12)), corners: .Capsule, pad: ui.Insets.xy(14.0, 0.0) })
         let field = v.style(ui.Style { font: font(face_for(s.query, REGULAR), 15.0), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
-        let fw = between(w - 240.0, 120.0, 560.0)
-        // In the middle of the bar, or as near as the buttons beside it leave.
-        if s.on("centered_search_bar") { v.spacer("mid", pt(between((w - fw) * 0.5 - PAD - 124.0, 0.0, max0(w - fw - PAD - EDGE - 172.0))), pt(1.0)) }
+        let (sx, fw) = search_place(s, w)
+        // The buttons end 120 along, and the space itself has a gap after it.
+        if sx > PAD + 124.0 { v.spacer("mid", pt(sx - PAD - 124.0), pt(1.0)) }
         v.row("search", ui.Box { w: pt(fw), h: pt(42.0), align: .Center, gap: 10.0, style: box }) { v =>
             glyph(mut v, "i", I_SEARCH, 18.0, 18.0, ink(DIM))
             v.stack("f", ui.Box { w: pt(fw - 86.0), h: pt(24.0) }) { v =>
@@ -420,7 +429,7 @@ priv fn queue_view(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
             v.list("rows", ui.Box { w: pt(w), h: pt(list_h) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * QUEUE_ROW - y, sticky: .None, count: s.queue.len() }) { v =>
                 for i in first..end {
                     let (up, held) = lift_gap(mut v, s, "queue", i, i)
-                    v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { QUEUE_ROW + up }), pad: ui.Insets { left: 14.0, top: up, right: 14.0, bottom: 0.0 } }) { v => let st = held_style(mut v, held); v.col("h", ui.Box { style: st }) { v => track_row(mut v, s, "r", s.queue[i], w - 28.0, .QueueJump { ix: i }, RowAs { queued: true, ix: i }) } }
+                    v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { QUEUE_ROW + up }), pad: ui.Insets { left: 14.0, top: up, right: 14.0, bottom: 0.0 } }) { v => let st = held_style(mut v, held); v.col("h", ui.Box { style: st }) { v => if v.begin_memo_prefixed("q", i, s.epoch) is .Some(m) { track_row(mut v, s, "r", s.queue[i], w - 28.0, .QueueJump { ix: i }, RowAs { queued: true, ix: i }); v.end_memo(move m) } } }
                 }
             }
         }

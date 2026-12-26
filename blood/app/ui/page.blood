@@ -173,7 +173,7 @@ fn page_view(mut v: ui.View<Msg>, s: State, w: f32) {
             for i in first..end {
                 let r = rows[i]
                 let (up, held): (f32, bool) = if r.kind is .Song { ix, n } { lift_gap(mut v, s, "page", n, ix) } else { (0.0, false) }
-                v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { r.h + up }), pad: ui.Insets { left: PAD, top: up, right: EDGE, bottom: 0.0 } }) { v => let st = held_style(mut v, held); v.col("h", ui.Box { style: st }) { v => row_view(mut v, s, z, r) } }
+                v.row_ix(i, ui.Box { w: pt(w), h: pt(if held { up } else { r.h + up }), pad: ui.Insets { left: PAD, top: up, right: EDGE, bottom: 0.0 } }) { v => let st = held_style(mut v, held); v.col("h", ui.Box { style: st }) { v => if v.begin_memo_prefixed("r", i, s.epoch) is .Some(m) { row_view(mut v, s, z, r); v.end_memo(move m) } } }
             }
         }
         if most > 0.0 {
@@ -350,7 +350,7 @@ priv fn song_row(mut v: ui.View<Msg>, s: State, key: str, t: Track, w: f32, move
             }
             if wide && album { line(mut v, "al", t.album.name, REGULAR, 13.5, ink(DIM), avail * (if plays { 0.31 } else { 0.49 })); v.spacer("ag", pt(avail * 0.01), pt(1.0)) }
             if wide && plays { line(mut v, "pl", t.plays, REGULAR, 13.5, ink(DIM), avail * 0.18) }
-            v.row("like", ui.Box { w: pt(28.0), h: pt(40.0), align: .Center, justify: .Center, style: faded }) { v => heart(mut v, "h", 28.0, 14.0, liked, ink(DIM), .Like { track: t.clone() }) }
+            v.row("like", ui.Box { w: pt(28.0), h: pt(40.0), align: .Center, justify: .Center, style: faded }) { v => small_heart(mut v, s, t, liked) }
             let time = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(REGULAR, 13.0) }, color: .Some(ink(DIM)), text_align: .Some(.Right) })
             let long = if t.secs > 0 { clock(t.secs.to_u64()) } else { "" }
             if as_.queued && !here {
@@ -400,6 +400,13 @@ fn bars(mut v: ui.View<Msg>, s: State, side: f32, color: ui.Color) {
         v.rect("b", ui.Box { w: pt(w), h: pt(wave(s.beat, side, on, 3.3, 5.2, 1.9, 0.6)), style: st })
         v.rect("c", ui.Box { w: pt(w), h: pt(wave(s.beat, side, on, 4.7, 2.9, 3.7, 0.45)), style: st })
     }
+}
+
+/// A row's heart. Only the one just pressed is animated: a list of animated ones would all be
+/// worked out again every frame of a scroll.
+priv fn small_heart(mut v: ui.View<Msg>, s: State, t: Track, liked: bool) {
+    if s.popped == t.id && t.id.len() > 0 { heart(mut v, "h", 28.0, 14.0, liked != s.popping, ink(DIM), .Like { track: t.clone() }) }
+    else { button(mut v, "h", if liked { I_LOVED } else { I_HEART }, 28.0, 14.0, ink(DIM), .Like { track: t.clone() }) }
 }
 
 fn heart(mut v: ui.View<Msg>, key: str, box: f32, size: f32, on: bool, lit: ui.Color, move msg: Msg) {

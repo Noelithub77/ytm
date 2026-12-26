@@ -60,3 +60,9 @@ The screen is 165 Hz and wired to the Intel GPU, so a frame has 6 ms.
 2. Unpack a [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) release (v29) in `~/.local/wgpu-native`.
 3. Install clang, `mpv`, `gdk-pixbuf2`, `libsecret`, `curl`, `sqlite` and Noto fonts.
 4. Run `../ops blood`.
+
+The login is one entry in the keyring that both apps use, and Google ends a session whose cookies are renewed too often or from two places. So Blood renews them at most every ten minutes, counted across restarts, and not at all while the Rust app runs. Test runs (`./shoot`) don't load the login: they show the account's pages as last kept.
+
+Whatever is drawn from the state alone goes in a `begin_memo` stamped with `State.epoch`, which everything but scrolling moves on. A spring inside one stops it from being reused, so keep springs out of rows.
+
+`build.sh` calls the C compiler `ytm-clang` because Blood quietly ignores `--lto` and `--pgo` when the name doesn't say Clang.

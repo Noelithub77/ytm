@@ -1,7 +1,8 @@
 #!/bin/sh
 # Clang for the Blood build (BLOOD_CC). It adds the prebuilt wgpu-native the UI draws with
 # and, when linking, the system libraries of the UI and of host/ (built once by host/build.sh).
-# build.sh installs it as ~/.local/wgpu-native/bin/ytm-cc: Blood trusts the headers of the
+# build.sh installs it as ~/.local/wgpu-native/bin/ytm-clang: Blood ignores --lto and --pgo unless
+# the name says it is Clang. It also trusts the headers of the
 # compiler's own prefix, and wgpu-native's are then among them.
 wgpu="$HOME/.local/wgpu-native"
 host="${YTM_HOST_LIB:-$HOME/.local/lib/ytm-blood}"
