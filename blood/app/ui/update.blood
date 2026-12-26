@@ -86,6 +86,8 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .LyricsFollow => { if s.lyrics.synced && !s.lyrics_glide.moving() { s.lyrics_home() } }
         .Along { shelf, to } => { s.sliding = shelf.clone(); s.along.insert(shelf, to) }
         .Query { text } => {
+            // A link is opened as soon as it's pasted.
+            if text.len() > s.query.len() + 8 { let g = link_in(text); if !(g is .Nothing) { s.query = ""; c.focus(ui.Id.none()); s.follow_link(g, mut c); return } }
             s.query = text
             s.suggest_n += 1
             s.suggest_at = 0
@@ -105,6 +107,8 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             }
             s.suggest_n += 1
             let q = s.query.trim().clone()
+            let link = link_in(q)
+            if !(link is .Nothing) { s.query = ""; c.focus(ui.Id.none()); s.follow_link(link, mut c); return }
             if q.len() > 0 { c.focus(ui.Id.none()); s.go("search:$q") }
         }
         .FocusSearch => { s.now = false; s.suggest_n += 1; s.asks.push(.Suggest { text: s.query.trim().clone() }); c.focus(search_id()) }
@@ -340,6 +344,17 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             s.asks.push(.Download { tracks: new })
         }
         .Unsave { id } => { s.menu = .None; s.asks.push(.DropFile { id }); s.say("Download removed", mut c) }
+        .Follow { text } => s.follow_link(link_in(text), mut c)
+        .Paste => s.paste = true
+        .Channel { page } => { s.menu = .None; if page != s.channel { s.asks.push(.Channel { page }) } }
+        .BrainzText { text } => { s.brainz_text = text; s.brainz_why = "" }
+        .BrainzDo => {
+            if s.brainz.len() > 0 { s.asks.push(.BrainzConnect { token: "" }); return }
+            let token = s.brainz_text.trim().clone()
+            if token.len() > 0 { s.brainz_why = "Checking…"; s.asks.push(.BrainzConnect { token }) }
+        }
+        .Hide => { if s.on("close_to_tray") { s.hidden = true; s.now = false } else { c.quit() } }
+        .Show { on } => s.hidden = !on && s.on("close_to_tray")
         .AsideScroll { dy, t } => { s.aside_y = s.aside_glide.scroll(s.aside_y, 0.0, 200000.0, dy, t.to_f64() / 1000000000.0) }
         .RelatedOpen { shelf, ix } => {
             let .Some(p) = s.pages.get_view("related:${s.playing_id()}") else { return }
@@ -403,6 +418,16 @@ fn State.like(mut s: State, t: Track, mut c: ui.Cmds<Msg>) {
     if s.undo is .Some(u) { if u.likes.contains(t.id) { s.take_back(); return } }
     s.set_like(t, true)
     s.say("Added to Liked songs", mut c)
+}
+
+/// Opens what an address stands for.
+fn State.follow_link(mut s: State, g: Goal, mut c: ui.Cmds<Msg>) {
+    match g {
+        .Nothing => {}
+        .Song { id, list, at } => { s.asks.push(.Link { id: id.clone(), list: list.clone(), at }); s.say("Opening the link", mut c) }
+        .Page { key } => s.go(key)
+        .Unknown { url } => { s.asks.push(.Resolve { url: url.clone() }); s.say("Opening the link", mut c) }
+    }
 }
 
 /// Liked songs that aren't on disk yet, when they're to be.
@@ -508,6 +533,28 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             s.pick_lyrics()
         }
         .Meanings { all } => s.meanings_in(all)
+        .Linked { id, list, at, tracks } => {
+            let ix: u64 = 0
+            for i in 0..tracks.len() { if tracks[i].id == id { ix = i } }
+            // Where the link says to start, played from like a place that was left.
+            if at > 0 { s.points = [p.clone() for p in s.points if p.name != id]; s.points.push(Link { name: id.clone(), id: "$at" }) }
+            if list.len() == 0 { s.play_list(tracks, ix, id) } else { s.play_list(tracks, ix, "playlist:$list") }
+        }
+        .GoTo { key } => s.go(key)
+        .Channels { all, on } => { s.channels = all; s.channel = on }
+        .Switched { page } => {
+            s.channel = page
+            let place = s.page.clone()
+            s.pages = Map.new<str, Page>()
+            s.liked = Map.new<str, bool>()
+            s.edits += 1
+            for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: true }) }
+            s.asks.push(.Account)
+            s.asks.push(.Files)
+            s.open(place, true)
+            for x in s.channels { if x.id == s.channel { s.say("Now on ${x.name}", mut c) } }
+        }
+        .Brainz { name, why } => { s.brainz = name; s.brainz_why = why; if s.brainz.len() > 0 { s.brainz_text = "" } }
         .Files { ids } => { s.files = Map.new<str, str>(); for x in ids { s.files.insert(x.name.clone(), x.id.clone()) }; s.save_liked() }
         .Saving { left, done, failed } => {
             if s.saving > 0 && left == 0 && done + failed > 1 { s.say(if failed > 0 { "$done downloaded, $failed didn't work" } else { "$done songs downloaded" }, mut c) }

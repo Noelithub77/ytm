@@ -13,7 +13,7 @@ struct Session {
 
 fn Session.load() -> Session needs { Host } {
     let b = Vec.filled<u8>(64 * 1024, 0)
-    let n = Host.secret_load(mut b)
+    let n = Host.secret_load(0, mut b)
     std.json.decode<Session>(text_of(b, n)) ?? Session {}
 }
 

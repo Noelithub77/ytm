@@ -8,10 +8,11 @@ priv const TITLE: str = "YTM Blood"
 
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
     sh.window_with(.Main, TITLE, ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(s.w, s.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        kind: .Standard { visible: !s.hidden, initial_size: ui.app.Size.new(s.w, s.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
         capacity: 2048
     })
     sh.on_change { w => .Window { w: w.w, h: w.h, scale: w.scale, focused: w.focused } }
+    if s.on("close_to_tray") { sh.on_close(.Hide) }
     sh.fd(fd, .Wake)
     if s.playing || s.fading > 0 { sh.every("tick", std.time.millis(if s.now && s.on("visualizer") { 16 } else { 33 }), .Tick) }
 }
@@ -43,6 +44,7 @@ struct Loop {
     card_start: i64 = 0
     awake: u32 = 0
     told: u64 = 0
+    tray: str = ""
     /// The cover the background was last made from.
     sky: str = ""
 }
@@ -302,6 +304,9 @@ fn command(mut s: State, line: str) -> Msg {
         "seek" => .SeekTo { to: num ?? 0.0 }
         "seek_by" => .SeekBy { by: num ?? 0.0 }
         "quit" => .Quit
+        "window" => .Show { on: s.hidden }
+        "raise" => .Show { on: true }
+        "open" => .Follow { text: str_at(v, "url") }
         _ => .Nothing
     }
 }
@@ -339,6 +344,12 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
         s.asks = []
         Host.ask()
     }
+    if s.paste {
+        s.paste = false
+        let text: str = ""
+        r.with_window(.Main) { mut w => text = w.clipboard_read() ?? "" }
+        let _ = r.send(mut s, .Main, .Follow { text }, update)
+    }
     if s.copied.len() > 0 { let text = s.copied.clone(); s.copied = ""; r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
     let second = s.position().to_u64()
     if s.dirty || second != l.second { l.second = second; l.tell(s); l.presence(mut s) }
@@ -352,7 +363,7 @@ fn keep_prefs(s: State) needs { Host } { let _ = Host.store_put("prefs", std.jso
 
 fn load_state() -> State needs { Host, std.sys.Env } {
     let prefs = std.json.decode<Prefs>(stored("prefs")) catch { _ => import_prefs() }
-    if prefs.imported < 5 { import_settings(mut prefs, prefs.imported) }
+    if prefs.imported < 6 { import_settings(mut prefs, prefs.imported) }
     let s = State.new(prefs)
     // The first frame shows what was there last time.
     for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }
@@ -365,6 +376,8 @@ fn load_state() -> State needs { Host, std.sys.Env } {
     s.save_dir = if (std.os.env("YTM_SAVE_DIR") ?? "").len() > 0 { std.os.env("YTM_SAVE_DIR") ?? "" } else if dir.len() > 0 { dir } else { "${std.os.env("HOME") ?? "."}/Music/ytm-rs" }
     s.save_as()
     s.asks.push(.Files)
+    s.asks.push(.Brainz)
+    s.asks.push(.Channels)
     let first = s.first_page()
     if first != s.page { s.page = first.clone(); s.asks.push(.Open { key: if first == "charts" { "charts:${s.place()}" } else { first }, force: false }) }
     s.asks.push(.Open { key: "charts:${s.country}", force: false })
@@ -399,7 +412,8 @@ fn fonts(mut r: ui.app.Runner<Win, Msg>) needs { Host, ui.WindowHost, std.sys.En
 /// Runs offscreen, for looking at and timing the app without a window: `ytm --script STEP...`,
 /// where a step is `wait:MS`, `shot:FILE.png`, `go:PAGE`, `scroll:POINTS`, `click:X,Y` (`rclick`,
 /// `ctrl`), `drag:X,Y,TOX,TOY` (held until `up:X,Y`), `key:CODE,MODS`, `type:WORDS`,
-/// `time:FRAMES` (scrolls that many and prints how long each took), or a command's name.
+/// `time:FRAMES` (scrolls that many and prints how long each took), `set:KEY=VALUE`,
+/// `open:ADDRESS`, or a command's name.
 priv fn Loop.act(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, script: Vec<str>, fd: i32) needs { Host, ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
     for step in script[1..script.len()] {
         let arg = key_id(step)
@@ -441,6 +455,8 @@ priv fn Loop.act(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, asks
             }
             "menu" => { if s.song() is .Some(t) { let _ = r.send(mut s, .Main, .MenuAt { menu: track_menu(t, 500.0, 260.0) }, update) } }
             "shot" => {}
+            "set" => { let cut = arg.find("=") ?? arg.len(); if cut < arg.len() { let _ = r.send(mut s, .Main, .SetTo { key: arg[0..cut].clone(), to: arg[cut + 1..arg.len()].clone() }, update) } }
+            "open" => { let _ = r.send(mut s, .Main, .Follow { text: arg }, update) }
             _ => { let m = command(mut s, "{\"cmd\":${q(step)}}"); let _ = r.send(mut s, .Main, move m, update) }
         }
         let gpu = Host.gpu_us()
@@ -498,6 +514,8 @@ pub fn ytm.main() {
             fonts(mut r)
             let s = load_state()
             if offscreen { s.w = (std.num.parse_u64(std.os.env("YTM_W") ?? "") ?? 1280).to_f32(); s.h = (std.num.parse_u64(std.os.env("YTM_H") ?? "") ?? 800).to_f32() }
+            // `ytm-blood ADDRESS` opens on it.
+            if !offscreen && script.len() > 0 { let g = link_in(script[0]); match g { .Song { id, list, at } => s.asks.push(.Link { id: id.clone(), list: list.clone(), at }), .Page { key } => s.go(key), .Unknown { url } => s.asks.push(.Resolve { url: url.clone() }), .Nothing => {} } }
             let l = Loop { names: Map.new<u64, str>() }
             let fd = Host.wake_fd()
             if offscreen { r.set_idle_wait_ms(5); l.act(mut s, mut r, asks, news, script, fd) }

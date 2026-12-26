@@ -1,0 +1,242 @@
+/// Links to songs and pages, the account's channels, and what ListenBrainz hears of: the
+/// worker's side.
+namespace ytm
+
+/// What an address stands for. `list`: the playlist it plays from, or nothing.
+@derive(Eq)
+enum Goal {
+    Nothing
+    Song { id: str, list: str, at: u32 }
+    Page { key: str }
+    /// Only YouTube Music knows.
+    Unknown { url: str }
+}
+
+priv fn is_id(s: str) -> bool {
+    for i in 0..s.len() { let c = s.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false } }
+    s.len() > 0
+}
+
+/// The page of a browse id, or "".
+fn page_of(id: str) -> str {
+    if !is_id(id) { "" }
+    else if id.starts_with("MPRE") { "album:$id" }
+    else if id.starts_with("UC") { "artist:$id" }
+    else if id.starts_with("VL") { "playlist:${id[2..id.len()]}" }
+    else { "" }
+}
+
+priv fn list_goal(id: str) -> Goal {
+    if !is_id(id) { return .Nothing }
+    // An album's own list.
+    if id.starts_with("OLAK5uy_") { return .Unknown { url: "https://music.youtube.com/playlist?list=$id" } }
+    if id == "LM" { return .Page { key: "liked" } }
+    .Page { key: "playlist:${if id.starts_with("VL") { id[2..id.len()].clone() } else { id.clone() }}" }
+}
+
+/// `90`, `90s`, `1m30s` or `1h2m3s`.
+priv fn link_time(t: str) -> u32 {
+    let (all, n): (u32, u32) = (0, 0)
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c >= '0' && c <= '9' { n = n.saturating_mul(10).saturating_add((c - '0').to_u32()) }
+        else { all = all.saturating_add(n.saturating_mul(match c { 'h' => 3600, 'm' => 60, 's' => 1, _ => 0 })); n = 0 }
+    }
+    all.saturating_add(n)
+}
+
+priv fn song_goal(id: str, list: str, at: str) -> Goal {
+    if id.len() != 11 || !is_id(id) { return .Nothing }
+    // Radios, mixes and Liked songs belong to whoever copied the link.
+    let ours = list.starts_with("PL") || list.starts_with("OLAK5uy_") || list.starts_with("RDCLAK5uy_")
+    .Song { id: id.clone(), list: if ours && is_id(list) { list.clone() } else { "" }, at: link_time(at) }
+}
+
+priv fn goal_of(word: str) -> Goal {
+    let w = word.clone()
+    while w.len() > 0 && "<>()\"',.!;".contains(w[0..1]) { w = w[1..w.len()].clone() }
+    while w.len() > 0 && "<>()\"',.!;".contains(w[w.len() - 1..w.len()]) { w = w[0..w.len() - 1].clone() }
+    let hash = w.find("#") ?? w.len()
+    w = w[0..hash].clone()
+    let scheme = w.find("://") ?? w.len()
+    if scheme < w.len() { let kind = std.text.lower(w[0..scheme]); if kind != "https" && kind != "http" { return .Nothing }; w = w[scheme + 3..w.len()].clone() }
+    let ask = w.find("?") ?? w.len()
+    let query = if ask < w.len() { w[ask + 1..w.len()].clone() } else { "" }
+    let place = w[0..ask].clone()
+    let parts: Vec<str> = [p.clone() for p in place.split("/")]
+    if parts.len() < 2 { return .Nothing }
+    let host = std.text.lower(parts[0])
+    for front in ["www.", "m."] { if host.starts_with(front) { host = host[front.len()..host.len()].clone() } }
+    let (v, list, t): (str, str, str) = ("", "", "")
+    for p in query.split("&") {
+        if p.starts_with("v=") { v = p[2..p.len()].clone() } else if p.starts_with("list=") { list = p[5..p.len()].clone() } else if p.starts_with("t=") { t = p[2..p.len()].clone() }
+    }
+    if host == "youtu.be" { return song_goal(parts[1], list, t) }
+    if host != "youtube.com" && host != "music.youtube.com" { return .Nothing }
+    let second: str = if parts.len() > 2 { parts[2].clone() } else { "" }
+    match parts[1] {
+        "watch" => if v.len() > 0 { song_goal(v, list, t) } else { list_goal(list) }
+        "playlist" => list_goal(list)
+        "shorts" | "live" | "embed" => song_goal(second, "", t)
+        "browse" | "channel" => { let key = page_of(second); if key.len() > 0 { .Page { key } } else { .Nothing } }
+        _ => if parts[1].len() > 1 && parts[1].starts_with("@") { .Unknown { url: "https://music.youtube.com/${parts[1]}" } } else { .Nothing }
+    }
+}
+
+/// The first link in `text`.
+fn link_in(text: str) -> Goal {
+    for line in text.split("\n") { for w in line.split(" ") { let g = goal_of(w.trim()); if !(g is .Nothing) { return g } } }
+    .Nothing
+}
+
+test "links open what they name, and anything else stays a search" {
+    assert link_in("listen: <https://youtu.be/lYBUbBu4W08?t=1m30s>, it's good") == .Song { id: "lYBUbBu4W08", list: "", at: 90 }
+    assert link_in("HTTPS://M.YouTube.com/watch?si=a&v=lYBUbBu4W08&list=PLabc_-1") == .Song { id: "lYBUbBu4W08", list: "PLabc_-1", at: 0 }
+    // Someone else's radio isn't a list to play from.
+    assert link_in("https://music.youtube.com/watch?v=lYBUbBu4W08&list=RDAMVMlYBUbBu4W08") == .Song { id: "lYBUbBu4W08", list: "", at: 0 }
+    assert link_in("https://music.youtube.com/playlist?list=PLx") == .Page { key: "playlist:PLx" }
+    assert link_in("https://music.youtube.com/channel/UCabc") == .Page { key: "artist:UCabc" }
+    assert link_in("youtube.com/@someone") == .Unknown { url: "https://music.youtube.com/@someone" }
+    for no in ["ac/dc", "https://example.com/watch?v=lYBUbBu4W08", "file://youtu.be/lYBUbBu4W08", "youtu.be/../../etc"] { assert link_in(no) == .Nothing }
+}
+
+// ---- Channels
+
+/// The channels this sign-in can act as, its own first (with an empty id): never another
+/// Google account's, which a page id can't act as.
+fn channels(v: std.json.Value) -> Vec<Link> {
+    let items: Vec<std.json.Value> = []
+    account_items(v, mut items)
+    let rows: Vec<(bool, str, Link)> = []
+    for i in items {
+        let (page, login): (str, str) = ("", "")
+        each(i, "serviceEndpoint/selectActiveIdentityEndpoint/supportedTokens") { t =>
+            if str_at(t, "pageIdToken/pageId").len() > 0 { page = str_at(t, "pageIdToken/pageId") }
+            let d = str_at(t, "datasyncIdToken/datasyncIdToken")
+            let cut = d.find("||") ?? d.len()
+            if cut < d.len() { login = if cut + 2 < d.len() { d[cut + 2..d.len()].clone() } else { d[0..cut].clone() } }
+        }
+        let name = str_at(i, "accountName/simpleText")
+        if name.len() == 0 { name = runs_at(i, "accountName") }
+        let on = if at(i, "isSelected") is .Some(b) { b.as_bool() ?? false } else { false }
+        if name.len() > 0 { rows.push((on, login, Link { name, id: page })) }
+    }
+    let own: Option<u64> = .None
+    let accounts: u64 = 0
+    for i in 0..rows.len() { if rows[i].2.id.len() == 0 { accounts += 1; if rows[i].0 && own is .None { own = .Some(i) } } }
+    let .Some(k) = own else { return [] }
+    let out: Vec<Link> = [rows[k].2.clone()]
+    for r in rows {
+        let ours = if rows[k].1.len() > 0 && r.1.len() > 0 { r.1 == rows[k].1 } else { accounts == 1 }
+        if r.2.id.len() > 0 && ours && [1u32 for o in out if o.id == r.2.id].len() == 0 { out.push(r.2.clone()) }
+    }
+    out
+}
+priv fn account_items(v: std.json.Value, mut out: Vec<std.json.Value>) {
+    if v is .Object { keys, values } { for i in 0..keys.len() { if keys[i] == "accountItem" { out.push(values[i].clone()) } else { account_items(values[i], mut out) } } }
+    else if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { account_items(x, mut out) } } }
+}
+
+fn Worker.ask_channels(mut w: Worker) needs { Host, std.sys.Clock } {
+    if !w.session.signed_in() { return }
+    // Asked as the account's own channel, so one that's gone can't hide the list.
+    let page = w.session.page_id.clone()
+    w.session.page_id = .None
+    w.call("account/accounts_list", "\"deviceTheme\":\"DEVICE_THEME_SUPPORTED\"", true, .Channels)
+    w.session.page_id = page
+}
+
+/// Acts as another channel from now on. The Rust app reads the same sign-in, and follows.
+fn Worker.switch_channel(mut w: Worker, page: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    if w.read_only { return }
+    let s = Session.load()
+    if !s.signed_in() { return }
+    s.page_id = if page.len() > 0 { .Some(page.clone()) } else { .None }
+    if Host.secret_save(0, std.json.encode(s)) == 0 { tell(news, .Failed { key: "", why: "The channel couldn't be saved" }); return }
+    w.session = s
+    // What's still on its way belongs to the channel before.
+    w.sent = Map.new<u64, Sent>()
+    w.shelf.busy = 0
+    for key in ["home", "liked", "history", "library:playlists", "library:albums", "library:artists", "account"] { let _ = Host.store_put(key, "") }
+    tell(news, .Switched { page: page.clone() })
+}
+
+// ---- ListenBrainz
+
+/// A song heard, `at` in Unix seconds.
+@derive(Eq, std.Json)
+struct Listen { artist: str = "", title: str = "", album: str = "", secs: u32 = 0, at: i64 = 0, id: str = "" }
+
+priv const BRAINZ: str = "https://api.listenbrainz.org/1/"
+
+/// The body for one song now playing, one heard, or a backlog.
+fn listens_body(all: Vec<Listen>, now: bool) -> str {
+    let rows: Vec<str> = []
+    for l in all {
+        let info: str = "\"media_player\":\"ytm-blood\",\"submission_client\":\"ytm-blood\",\"music_service\":\"music.youtube.com\",\"music_service_name\":\"YouTube Music\",\"origin_url\":${q("https://music.youtube.com/watch?v=${l.id}")}"
+        if l.secs > 0 { info.push(",\"duration_ms\":${l.secs.to_u64() * 1000}") }
+        let meta: str = "\"artist_name\":${q(l.artist)},\"track_name\":${q(l.title)},\"additional_info\":{$info}"
+        if l.album.len() > 0 { meta.push(",\"release_name\":${q(l.album)}") }
+        rows.push("{${if now { "" } else { "\"listened_at\":${l.at}," }}\"track_metadata\":{$meta}}")
+    }
+    "{\"listen_type\":\"${if now { "playing_now" } else if all.len() == 1 { "single" } else { "import" }}\",\"payload\":[${joined(rows)}]}"
+}
+test "what ListenBrainz is told: no time while playing, and a backlog as an import" {
+    let l = Listen { artist: "A", title: "S", secs: 200, at: 1700000000, id: "x" }
+    let now = listens_body([l.clone()], true)
+    assert now.contains("\"listen_type\":\"playing_now\"") && !now.contains("listened_at") && !now.contains("release_name") && now.contains("\"duration_ms\":200000")
+    assert listens_body([l.clone()], false).contains("\"listen_type\":\"single\",\"payload\":[{\"listened_at\":1700000000")
+    assert listens_body([l.clone(), l.clone()], false).contains("\"import\"")
+}
+
+/// The name and token saved, as the Rust app writes them: two lines.
+priv fn brainz_saved() -> (str, str) needs { Host } {
+    let b = Vec.filled<u8>(1024, 0)
+    let s = text_of(b, Host.secret_load(1, mut b))
+    let cut = s.find("\n") ?? s.len()
+    if cut == s.len() { ("", "") } else { (s[0..cut].clone(), s[cut + 1..s.len()].trim().clone()) }
+}
+fn Worker.brainz(mut w: Worker, news: std.sync.Channel<News>) needs { Host } {
+    let (name, token) = brainz_saved()
+    w.brainz_token = token
+    tell(news, .Brainz { name, why: "" })
+}
+priv fn brainz_head(token: str) -> str { "Authorization: Token $token\nContent-Type: application/json\nUser-Agent: ytm-blood\n" }
+
+fn Worker.brainz_connect(mut w: Worker, token: str, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
+    if token.len() == 0 { let _ = Host.secret_save(1, ""); let _ = Host.store_put("listens", ""); w.brainz(news); return }
+    // It goes in a header line of its own.
+    if !is_id(token) { tell(news, .Brainz { name: "", why: "That isn't a ListenBrainz token" }); return }
+    w.send(Sent { want: .BrainzCheck { token: token.clone() }, url: "${BRAINZ}validate-token", body: "", head: brainz_head(token), signed: false, tries: 1 })
+}
+fn Worker.brainz_checked(mut w: Worker, token: str, v: std.json.Value, ok: bool, news: std.sync.Channel<News>) needs { Host } {
+    let name = str_at(v, "user_name")
+    if !ok || name.len() == 0 { tell(news, .Brainz { name: "", why: if ok || str_at(v, "error").len() > 0 { "ListenBrainz doesn't know that token" } else { "Couldn't reach ListenBrainz" } }); return }
+    if Host.secret_save(1, "$name\n$token") == 0 { tell(news, .Brainz { name: "", why: "The token couldn't be saved" }); return }
+    w.brainz(news)
+}
+
+/// Songs heard wait on disk until ListenBrainz has them, a hundred at a time.
+fn Worker.heard(mut w: Worker, l: Listen, done: bool) needs { Host, std.sys.Clock } {
+    if w.brainz_token.len() == 0 || w.read_only { return }
+    if !done { w.send(Sent { want: .Done { what: "what's playing on ListenBrainz" }, url: "${BRAINZ}submit-listens", body: listens_body([l.clone()], true), head: brainz_head(w.brainz_token), signed: false, tries: 1 }); return }
+    let all = std.json.decode<Vec<Listen>>(stored("listens")) ?? []
+    all.push(l.clone())
+    let _ = Host.store_put("listens", std.json.encode(all))
+    if !w.brainz_busy { w.send_listens(all) }
+}
+priv fn Worker.send_listens(mut w: Worker, all: Vec<Listen>) needs { Host, std.sys.Clock } {
+    if all.len() == 0 { return }
+    let n = min_u(all.len(), 100)
+    w.brainz_busy = true
+    w.send(Sent { want: .BrainzSent { n }, url: "${BRAINZ}submit-listens", body: listens_body([all[i].clone() for i in 0..n], false), head: brainz_head(w.brainz_token), signed: false, tries: 1 })
+}
+fn Worker.listens_sent(mut w: Worker, n: u64, status: u32) needs { Host, std.sys.Clock } {
+    w.brainz_busy = false
+    // Refused for good is dropped too; anything else is kept for the next song.
+    if (status < 200 || status >= 300) && status != 400 { return }
+    let all = std.json.decode<Vec<Listen>>(stored("listens")) ?? []
+    let rest = [all[i].clone() for i in n..all.len()]
+    let _ = Host.store_put("listens", std.json.encode(rest))
+    w.send_listens(rest)
+}

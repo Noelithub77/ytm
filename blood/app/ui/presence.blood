@@ -91,6 +91,24 @@ fn Loop.presence(mut l: Loop, mut s: State) needs { Host, std.sys.Clock } {
             Host.card(discord_card(s.set, t, playing, start, 0, (s.duration() * 1000.0).to_i64()))
         }
     }
+    let tray = if s.on("close_to_tray") { "$playing ${s.hidden} ${t.title}${if t.artists.len() > 0 { " · ${t.artist_line()}" } else { "" }}" } else { "" }
+    if tray != l.tray {
+        l.tray = tray.clone()
+        Host.tray(if tray.len() > 0 { 1 } else { 0 }, if playing { 1 } else { 0 }, if s.hidden { 0 } else { 1 }, if t.id.len() > 0 { "${t.title} · ${t.artist_line()}" } else { "" })
+    }
+    // Counted once it has played half, or four minutes; one picked up past that was counted before.
+    if playing && s.brainz.len() > 0 && t.artists.len() > 0 {
+        let (at, long) = (s.position(), s.duration())
+        let due = long >= 30.0 && at >= (if long / 2.0 < 240.0 { long / 2.0 } else { 240.0 })
+        let new = s.heard != s.generation
+        if new || (due && !s.heard_done) {
+            let speed = if s.on("tempo") { s.num("speed") } else { 1.0 }
+            let listen = Listen { artist: t.artist_line(), title: t.title.clone(), album: t.album.name.clone(), secs: long.to_u32(), at: std.sys.Clock.wall().ns / 1_000_000_000 - (at / speed).to_i64(), id: t.id.clone() }
+            s.asks.push(.Heard { listen, done: !new })
+            s.heard = s.generation
+            s.heard_done = due
+        }
+    }
     if playing && l.told != s.generation {
         l.told = s.generation
         if s.on("song_notifications") && !s.focused { Host.notify("${t.title}\x1f${t.artist_line()}\x1f${sized(t.thumb, 200)}") }

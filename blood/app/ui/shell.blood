@@ -72,6 +72,7 @@ priv fn keys(mut v: ui.View<Msg>, s: State) {
     if s.sheet.kind.len() > 0 { return }
     v.key(.Space, none, .Press { what: "play" })
     v.key(ch('z'), ctrl, .Undo)
+    v.key(ch('v'), ctrl, .Paste)
     v.key(ch('a'), ctrl, .PicksDo { what: "all" })
     v.key(.Left, none, .SeekBy { by: -5.0 })
     v.key(.Right, none, .SeekBy { by: 5.0 })
@@ -505,6 +506,7 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
     }
     if m.kind == "me" {
         items.push((I_USER, if s.account.name.len() > 0 { s.account.name.clone() } else if s.signed_in { "Signed in" } else { "Not signed in" }, .MenuClose))
+        if s.channels.len() > 1 { for x in s.channels { items.push((if x.id == s.channel { I_CHECK } else { " " }, x.name.clone(), .Channel { page: x.id.clone() })) } }
         items.push(("", "", .Nothing))
         items.push((I_HISTORY, "History", .Go { key: "history" }))
         items.push((I_GEAR, "Settings", .Go { key: "settings" }))

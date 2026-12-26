@@ -49,6 +49,7 @@ int32_t ytmh_start(void) {
 
 void ytmh_stop(void) {
     desktop_stop();
+    tray_stop();
     chores_stop();
     player_stop();
     net_stop();
@@ -118,11 +119,12 @@ static const SecretSchema *schema(void) {
         { { "service", SECRET_SCHEMA_ATTRIBUTE_STRING }, { "username", SECRET_SCHEMA_ATTRIBUTE_STRING }, { NULL, 0 } } };
     return &s;
 }
-#define ENTRY "service", "ytm-rs", "username", "google session"
+#define ENTRY(user) "service", "ytm-rs", "username", user, NULL
+static const char *const USERS[] = { "google session", "listenbrainz" };
 
-uint64_t ytmh_secret_load(uint8_t *out, size_t n) {
+uint64_t ytmh_secret_load(uint32_t which, uint8_t *out, size_t n) {
     GError *e = NULL;
-    SecretValue *v = secret_password_lookup_binary_sync(schema(), NULL, &e, ENTRY, NULL);
+    SecretValue *v = secret_password_lookup_binary_sync(schema(), NULL, &e, ENTRY(USERS[which]));
     if (e) { fprintf(stderr, "keyring: %s\n", e->message); g_error_free(e); }
     if (!v) return 0;
     gsize len = 0;
@@ -134,19 +136,22 @@ uint64_t ytmh_secret_load(uint8_t *out, size_t n) {
 }
 
 // Changes the secret of the entry that is there, so its other attributes stay as they are
-// and the Rust app keeps finding it.
-int32_t ytmh_secret_save(const uint8_t *s, size_t n) {
+// and the Rust app keeps finding it. The sign-in itself is never created here, or removed.
+int32_t ytmh_secret_save(uint32_t which, const uint8_t *s, size_t n) {
     GError *e = NULL;
-    GHashTable *a = secret_attributes_build(schema(), ENTRY, NULL);
+    GHashTable *a = secret_attributes_build(schema(), ENTRY(USERS[which]));
     GList *items = secret_service_search_sync(NULL, schema(), a, SECRET_SEARCH_UNLOCK, NULL, &e);
-    g_hash_table_unref(a);
     int32_t ok = 0;
-    if (items) {
-        SecretValue *v = secret_value_new((const char *)s, (gssize)n, "application/octet-stream");
-        ok = secret_item_set_secret_sync(items->data, v, NULL, &e);
-        secret_value_unref(v);
-        g_list_free_full(items, g_object_unref);
+    SecretValue *v = secret_value_new((const char *)s, (gssize)n, "application/octet-stream");
+    if (items && n) ok = secret_item_set_secret_sync(items->data, v, NULL, &e);
+    else if (items && which) ok = secret_item_delete_sync(items->data, NULL, &e);
+    else if (n && which && !e) {
+        g_hash_table_replace(a, g_strdup("target"), g_strdup("default"));
+        ok = secret_service_store_sync(NULL, NULL, a, SECRET_COLLECTION_DEFAULT, "ytm-rs", v, NULL, &e);
     }
+    secret_value_unref(v);
+    g_hash_table_unref(a);
+    g_list_free_full(items, g_object_unref);
     if (e) { fprintf(stderr, "keyring: %s\n", e->message); g_error_free(e); }
     return ok;
 }

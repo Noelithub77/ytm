@@ -19,6 +19,15 @@ pub enum Ask {
     Files
     /// Where downloads go, "aac" or "opus", and whether lyrics go in the file.
     SaveAs { to: str, how: str, words: bool }
+    /// Plays a link's song, or opens the page an address stands for.
+    Link { id: str, list: str, at: u32 }
+    Resolve { url: str }
+    Channels
+    Channel { page: str }
+    /// Connects ListenBrainz, or disconnects it with no token, or tells who's connected.
+    BrainzConnect { token: str }
+    Brainz
+    Heard { listen: Listen, done: bool }
     /// Parts of a video that aren't music, from SponsorBlock.
     Skips { id: str }
     /// A song's comments: the first page, or the one `token` leads to.
@@ -59,6 +68,11 @@ pub enum News {
     Lyrics { id: str, sources: Vec<Lyrics> }
     Meanings { all: Meanings }
     Skips { id: str, all: Vec<Skip> }
+    Linked { id: str, list: str, at: u32, tracks: Vec<Track> }
+    GoTo { key: str }
+    Channels { all: Vec<Link>, on: str }
+    Switched { page: str }
+    Brainz { name: str, why: str }
     /// Every downloaded song's id, "ours" for this app's own, and how downloading goes.
     Files { ids: Vec<Link> }
     Saving { left: u32, done: u32, failed: u32 }
@@ -89,6 +103,11 @@ enum Want {
     /// The song's panels, for its comments or its Related page.
     Panels { key: str }
     Skips { id: str }
+    Linked { id: str, list: str, at: u32 }
+    Resolve
+    Channels
+    BrainzCheck { token: str }
+    BrainzSent { n: u64 }
     Save { track: Track }
     Saved { track: Track, loudness: f64 }
     Talk { id: str, token: str, depth: u32 }
@@ -138,6 +157,8 @@ struct Worker {
     check_again: u64 = 0
     shelf: Files
     save_to: str = ""
+    brainz_token: str = ""
+    brainz_busy: bool = false
     save_as: str = "aac"
     save_words: bool = true
     /// Test runs never write to the account.
@@ -353,6 +374,13 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         .Download { tracks } => w.save_songs(tracks, news)
         .DropFile { id } => w.drop_file(id, news)
         .Files => { w.files(); w.tell_files(news) }
+        .Link { id, list, at } => w.call("next", "\"videoId\":${q(id)},\"playlistId\":${q(if list.len() > 0 { list } else { "RDAMVM$id" })},\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true", true, .Linked { id, list, at })
+        .Resolve { url } => w.call("navigation/resolve_url", "\"url\":${q(url)}", false, .Resolve)
+        .Channels => w.ask_channels()
+        .Channel { page } => w.switch_channel(page, news)
+        .BrainzConnect { token } => w.brainz_connect(token, news)
+        .Brainz => w.brainz(news)
+        .Heard { listen, done } => w.heard(listen, done)
         .SaveAs { to, how, words } => { w.save_to = to; w.save_as = how; w.save_words = words }
         .Skips { id } => {
             // Asked for by the start of the id's hash, so the server never learns which song plays.
@@ -412,7 +440,7 @@ priv fn Worker.keep_cookies(mut w: Worker, lines: str) needs { Host, std.sys.Clo
     if latest.cache_id != w.session.cache_id { w.session = latest; return }
     let _ = latest.take(lines, year)
     w.session = latest
-    if !w.read_only || lines.contains("PSIDTS") { let _ = Host.secret_save(std.json.encode(w.session)) }
+    if !w.read_only || lines.contains("PSIDTS") { let _ = Host.secret_save(0, std.json.encode(w.session)) }
 }
 
 priv fn cut_out(s: str, a: str, b: str) -> str {
@@ -527,6 +555,17 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
             if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the ${if what == "like" { "like" } else { "comment" }}." }) }
             tell(news, .RemarkSent { id, what, page: read_remarks(v, 0), ok })
         }
+        .Linked { id, list, at } => {
+            let tracks = parse_queue(v).tracks
+            if tracks.len() == 0 { tell(news, .Failed { key: "", why: "That link didn't open" }) } else { tell(news, .Linked { id, list, at, tracks }) }
+        }
+        .Resolve => {
+            let key = page_of(str_at(v, "endpoint/browseEndpoint/browseId"))
+            if key.len() > 0 { tell(news, .GoTo { key }) } else { tell(news, .Failed { key: "", why: "That link didn't open" }) }
+        }
+        .Channels => { let all = channels(v); if all.len() > 0 { tell(news, .Channels { all, on: if w.session.page_id is .Some(x) { x.clone() } else { "" } }) } }
+        .BrainzCheck { token } => w.brainz_checked(token, v, ok, news)
+        .BrainzSent { n } => w.listens_sent(n, ev.status)
         .Save { track } => w.save_stream(track, v, news)
         .Saved { track, loudness } => w.song_saved(track, loudness, ok, body, news)
         .Skips { id } => {

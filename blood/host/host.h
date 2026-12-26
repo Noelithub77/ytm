@@ -84,14 +84,17 @@ void ytmh_reverb(float amount, uint32_t room); // 0 to 1; a room, a hall or a bi
 void ytmh_bars_on(uint32_t bars, uint32_t pulse); // the visualizer's, and the background's
 void ytmh_bars(float *out, size_t n); // 24 bars from 0 to 1, then how loud it is
 
-// The sign-in, under the Rust app's own keyring entry.
-uint64_t ytmh_secret_load(uint8_t *out, size_t n); // waits
-int32_t ytmh_secret_save(const uint8_t *s, size_t n); // waits
+// Under the Rust app's own keyring entries: 0 the sign-in, 1 ListenBrainz (saving nothing
+// removes that one).
+uint64_t ytmh_secret_load(uint32_t which, uint8_t *out, size_t n); // waits
+int32_t ytmh_secret_save(uint32_t which, const uint8_t *s, size_t n); // waits
 
 // Desktop controls: commands in as JSON lines, state and lyrics out.
 int32_t ytmh_command_next(uint8_t *out, size_t n);
 void ytmh_publish(uint32_t which, const uint8_t *line, size_t n); // 0 state, 1 lyrics
 void ytmh_media(const uint8_t *fields, size_t n, uint32_t playing, double position, double duration, double volume);
+void ytmh_tray(uint32_t on, uint32_t playing, uint32_t shown, const uint8_t *song, size_t n);
+void tray_stop(void);
 int32_t ytmh_owns_desktop(void); // this app, not the Rust one, has the socket and media keys
 
 // The disk cache. `get` returns the length even when it didn't fit; an empty body deletes.

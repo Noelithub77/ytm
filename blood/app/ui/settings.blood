@@ -11,6 +11,8 @@ enum Control {
     Outputs
     /// The lyrics sources, in the listener's order.
     Sources
+    /// A token to paste, and who it belongs to.
+    Brainz
 }
 
 struct Setting { tab: str, group: str = "", key: str, name: str, about: str = "", kind: Control = .Toggle, first: str = "0", needs: str = "" }
@@ -55,6 +57,8 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Lyrics", key: "lyric_weight", name: "Text weight", kind: .Choice { options: [("regular", "Regular"), ("medium", "Medium"), ("semi_bold", "Semibold"), ("extra_bold", "Extra bold")] }, first: "semi_bold" }
         Setting { tab: "Lyrics", key: "lyric_offset", name: "Timing", about: "For headphones that play late. One song's own is in its lyrics menu", kind: .Slide { lo: -2.0, hi: 2.0, step: 0.1 } }
         Setting { tab: "Lyrics", key: "lyric_providers", name: "Sources", about: "The first that has the song is shown", kind: .Sources, first: "" }
+        Setting { tab: "Playback", key: "close_to_tray", name: "Keep playing when closed", about: "Closing the window leaves an icon in the tray. Ctrl+Q quits" }
+        Setting { tab: "Look", key: "time_left", name: "Show the time left", about: "In place of the song's length" }
         Setting { tab: "Look", key: "anim_bg", name: "Animated background", about: "The cover's colors drift while music plays", first: "1" }
         Setting { tab: "Look", key: "reactive_bg", name: "Pulse with the music", about: "The background swells with the beat", first: "1", needs: "anim_bg" }
         Setting { tab: "Look", key: "visualizer", name: "Visualizer", about: "Bars along the bottom of Now playing" }
@@ -63,6 +67,7 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Library", key: "download_liked", name: "Download liked songs", about: "Off to begin with: the other app may be doing it already" }
         Setting { tab: "Library", key: "download_format", name: "Download as", kind: .Choice { options: [("aac", "AAC, plays anywhere"), ("opus", "Opus, a little better")] }, first: "aac" }
         Setting { tab: "Library", key: "download_lyrics", name: "Lyrics in the file", kind: .Choice { options: [("synced", "With times"), ("off", "None")] }, first: "synced" }
+        Setting { tab: "Connections", key: "listenbrainz", name: "ListenBrainz", about: "Keeps a list of what you've heard", kind: .Brainz, first: "" }
         Setting { tab: "Connections", group: "Discord", key: "discord_enabled", name: "Show the song on Discord", about: "\"Listening to\" with the cover and a progress bar" }
         Setting { tab: "Connections", group: "Discord", key: "discord/when_paused", name: "While paused too", needs: "discord_enabled" }
         Setting { tab: "Connections", group: "Discord", key: "discord/hide_details", name: "Hide what's playing", about: "Only that you're listening", needs: "discord_enabled" }
@@ -208,6 +213,7 @@ priv fn snapped(lo: f64, hi: f64, step: f64, x: f32) -> str {
 /// `over`: in a sheet or a menu, over the page.
 fn setting(mut v: ui.View<Msg>, s: State, x: Setting, w: f32, over: bool) {
     if x.kind is .Bands { bands_view(mut v, s, w); return }
+    if x.kind is .Brainz { brainz_view(mut v, s, x, w); return }
     if x.kind is .Sources { sources_view(mut v, s, x, w); return }
     let works = x.needs.len() == 0 || s.on(x.needs)
     let row = v.style(ui.Style { overlay: over, radius: 10.0, hover_bg: .Some(glass(0.05)), opacity: if works { 1.0 } else { 0.4 } })
@@ -274,6 +280,29 @@ fn slider(mut v: ui.View<Msg>, s: State, x: Setting, w: f32, lo: f64, hi: f64, s
         v.on_drag { e => match e.kind { .Cancel => .None, _ => .Some(.SetTo { key: x.key.clone(), to: snapped(lo, hi, step, e.ratio_x()) }) } }
         // The right button puts it back.
         v.on_input { move e => match e.kind { .Down { button: .Right, .. } => .Send(.SetTo { key: x.key.clone(), to: x.first.clone() }), _ => .Pass } }
+    }
+}
+
+/// ListenBrainz: a token to paste, or whose account it is.
+priv fn brainz_view(mut v: ui.View<Msg>, s: State, x: Setting, w: f32) {
+    let there = s.brainz.len() > 0
+    let row = v.style(ui.Style { radius: 10.0 })
+    v.row("lb", ui.Box { w: pt(w), h: pt(56.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), style: row }) { v =>
+        v.col("n", ui.Box { w: pt(max0(w - 384.0)), gap: 1.0 }) { v =>
+            line(mut v, "t", x.name, SEMI, 14.5, ink(TEXT), max0(w - 384.0))
+            line(mut v, "a", if there { "Connected as ${s.brainz}" } else if s.brainz_why.len() > 0 { s.brainz_why.clone() } else { x.about.clone() }, REGULAR, 13.0, ink(DIM), max0(w - 384.0))
+        }
+        v.row("r", ui.Box { w: pt(340.0), h: pt(36.0), align: .Center, justify: .End, gap: 8.0 }) { v =>
+            if !there {
+                let bg = v.style(ui.Style { bg: .Some(glass(0.08)), corners: .Capsule, pad: ui.Insets.xy(13.0, 0.0) })
+                let st = v.style(ui.Style { font: font(REGULAR, 13.5), color: .Some(ink(TEXT)), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()) })
+                v.row("f", ui.Box { w: pt(226.0), h: pt(34.0), align: .Center, style: bg }) { v =>
+                    v.field("q", "Token from your settings there", s.brainz_text, ui.FieldSpec { w: pt(200.0), h: pt(22.0), style: st }) { move t => .BrainzText { text: move t } }
+                    v.on_key(.Enter, ui.Mods {}, .BrainzDo)
+                }
+            }
+            pill(mut v, "go", if there { "Disconnect" } else { "Connect" }, false, .BrainzDo)
+        }
     }
 }
 

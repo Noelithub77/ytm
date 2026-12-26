@@ -495,7 +495,7 @@ fn page_head(mut v: ui.View<Msg>, s: State, z: Sizes) {
                     big_button(mut v, "play", "", "Play", true, .PlayAll { shuffle: false })
                     big_button(mut v, "mix", I_SHUFFLE, "Shuffle", false, .PlayAll { shuffle: true })
                 }
-                if artist && p.channel.len() > 0 { big_button(mut v, "sub", if p.subscribed { I_CHECK } else { "" }, if p.subscribed { "Subscribed" } else { "Subscribe" }, false, .Keep { on: !p.subscribed }) }
+                if artist && p.channel.len() > 0 { big_button(mut v, "sub", if p.subscribed { I_CHECK } else { I_ADD }, if p.subscribed { "Subscribed" } else { "Subscribe" }, false, .Keep { on: !p.subscribed }) }
                 if !artist && !p.owned && s.page != "liked" && p.list.len() > 0 { let on = s.keeps(s.page); big_button(mut v, "keep", if on { I_CHECK } else { I_ADD }, if on { "Saved" } else { "Save" }, false, .Keep { on: !on }) }
                 let dots = v.style(ui.Style { corners: .Circle, bg: .Some(glass(0.1)), hover_bg: .Some(glass(0.17)) })
                 v.row("dots", ui.Box { w: pt(40.0), h: pt(40.0), style: dots }) { v => glyph(mut v, "i", I_MORE, 40.0, 18.0, ink(TEXT)) }
