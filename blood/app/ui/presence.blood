@@ -1,0 +1,98 @@
+/// What others and other parts of the desktop see of the music: Discord's card, song
+/// notifications, the computer kept awake, and what ListenBrainz hears of.
+namespace ytm
+
+priv const SONG_PAGE: str = "https://music.youtube.com/watch?v="
+
+/// Discord wants two characters at least and 128 at most.
+priv fn field(text: str) -> str {
+    let out = text.clone()
+    if out.len() > 120 { let n: u64 = 120; while !ui.utf8_is_lead(out.byte(n)) { n -= 1 }; out = "${out[0..n]}…" }
+    while out.len() < 2 { out.push("\u{2800}") }
+    out
+}
+
+priv fn at_key(set: Map<str, str>, key: str) -> str { set.get(key) ?? "" }
+priv fn is_on(set: Map<str, str>, key: str) -> bool { at_key(set, key) == "1" }
+
+/// A line of the card, and the page it opens.
+priv fn shows(what: str, t: Track) -> (str, str) {
+    match what {
+        "title" => (t.title.clone(), "$SONG_PAGE${t.id}")
+        "artist" => (t.artist_line(), if t.artists.len() > 0 && t.artists[0].id.len() > 0 { "https://music.youtube.com/channel/${t.artists[0].id}" } else { "" })
+        "album" => (t.album.name.clone(), if t.album.id.len() > 0 { "https://music.youtube.com/browse/${t.album.id}" } else { "" })
+        _ => ("", "")
+    }
+}
+
+/// The card's JSON as Discord takes it, empty when there's nothing to show. `now` and the
+/// song's place in it are in milliseconds.
+fn discord_card(set: Map<str, str>, t: Track, playing: bool, now: i64, at: i64, long: i64) -> str {
+    if t.id.len() == 0 || !is_on(set, "discord_enabled") || (!playing && !is_on(set, "discord/when_paused")) { return "" }
+    let out: str = "{\"type\":2"
+    let name = at_key(set, "discord/app_name").trim().clone()
+    if name.len() > 0 { out.push(",\"name\":${q(field(name))}") }
+    if is_on(set, "discord/hide_details") { out.push(",\"status_display_type\":0}"); return out }
+    let (one, one_url) = shows(at_key(set, "discord/lines/0"), t)
+    let (two, two_url) = shows(at_key(set, "discord/lines/1"), t)
+    let status = at_key(set, "discord/status")
+    out.push(",\"status_display_type\":${if status == "line1" && one.len() > 0 { "2" } else if status == "line2" && two.len() > 0 { "1" } else { "0" }}")
+    if one.len() > 0 { out.push(",\"details\":${q(field(one))}"); if is_on(set, "discord/links/0") && one_url.len() > 0 { out.push(",\"details_url\":${q(one_url)}") } }
+    if two.len() > 0 { out.push(",\"state\":${q(field(two))}"); if is_on(set, "discord/links/1") && two_url.len() > 0 { out.push(",\"state_url\":${q(two_url)}") } }
+    let art = sized(t.thumb, 544)
+    if is_on(set, "discord/art") && art.len() > 0 && art.len() <= 256 {
+        let (three, _) = shows(at_key(set, "discord/lines/2"), t)
+        out.push(",\"assets\":{\"large_image\":${q(art)}")
+        if three.len() > 0 { out.push(",\"large_text\":${q(field(three))}") }
+        if is_on(set, "discord/art_link") { let (_, album) = shows("album", t); out.push(",\"large_url\":${q(if album.len() > 0 { album } else { "$SONG_PAGE${t.id}" })}") }
+        out.push("}")
+    }
+    if is_on(set, "discord/progress") && playing { out.push(",\"timestamps\":{\"start\":${now - at}${if long > 0 { ",\"end\":${now - at + long}" } else { "" }}}") }
+    if is_on(set, "discord/show_buttons") {
+        let buttons: str = ""
+        for k in ["0", "1"] {
+            let what = at_key(set, "discord/buttons/$k")
+            let (_, url) = shows(if what == "song" { "title" } else { what }, t)
+            if url.len() == 0 || buttons.contains(q(url)) { continue }
+            if buttons.len() > 0 { buttons.push(",") }
+            buttons.push("{\"label\":${q(match what { "song" => "Listen on YouTube Music", "artist" => "View artist", _ => "View album" })},\"url\":${q(url)}}")
+        }
+        if buttons.len() > 0 { out.push(",\"buttons\":[$buttons]") }
+    }
+    out.push("}")
+    out
+}
+
+test "Discord's card: the song, its links and its clock" {
+    let t = Track { id: "v1", title: "B", artists: [Link { name: "Imagine Dragons", id: "UC1" }], thumb: "https://img/1" }
+    let set = settings_from([Link { name: "discord_enabled", id: "1" }])
+    let c = discord_card(set, t, true, 100_000, 30_000, 200_000)
+    assert c.contains("\"details\":\"B\u{2800}\"") && c.contains("\"details_url\":\"https://music.youtube.com/watch?v=v1\"")
+    assert c.contains("\"state\":\"Imagine Dragons\"") && !c.contains("state_url")
+    assert c.contains("\"timestamps\":{\"start\":70000,\"end\":270000}")
+    assert c.contains("Listen on YouTube Music")
+    assert discord_card(set, t, false, 0, 0, 0) == ""
+}
+
+/// Sends what has changed: once a second is often enough.
+fn Loop.presence(mut l: Loop, mut s: State) needs { Host, std.sys.Clock } {
+    let t = s.song() ?? Track {}
+    let playing = s.playing && t.id.len() > 0 && s.loaded && s.player.loading == 0
+    let level: u32 = if !playing { 0 } else if s.on("keep_screen_on") { 2 } else { 1 }
+    if level != l.awake { l.awake = level; Host.awake(level) }
+    // Until a song is heard the last one's card stays.
+    if playing || !s.playing {
+        let look = discord_card(s.set, t, playing, 0, 0, 0)
+        let start = std.sys.Clock.wall().ns / 1_000_000 - (s.position() * 1000.0).to_i64()
+        // The clock runs by itself in Discord: only a jump is news.
+        if look != l.card || (look.len() > 0 && playing && std.f64.abs((start - l.card_start).to_f64()) > 2000.0) {
+            l.card = look
+            l.card_start = start
+            Host.card(discord_card(s.set, t, playing, start, 0, (s.duration() * 1000.0).to_i64()))
+        }
+    }
+    if playing && l.told != s.generation {
+        l.told = s.generation
+        if s.on("song_notifications") && !s.focused { Host.notify("${t.title}\x1f${t.artist_line()}\x1f${sized(t.thumb, 200)}") }
+    }
+}

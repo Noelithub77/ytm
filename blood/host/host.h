@@ -39,6 +39,12 @@ int32_t ytmh_wake_fd(void); // readable whenever the UI has something to look at
 void ytmh_wake(void);
 void ytmh_wake_clear(void);
 
+// The desktop's slower jobs (chores.c).
+void ytmh_card(const uint8_t *json, size_t n); // Discord's activity; empty takes it down
+void ytmh_notify(const uint8_t *song, size_t n); // title, artist and cover address, split by \x1f
+void ytmh_awake(uint32_t level); // 1: no sleep, 2: the screen stays on too, 0: neither
+void ytmh_open(const uint8_t *url, size_t n); // in the browser
+
 // Network. `head` is header lines split by \n; an empty body means GET.
 void ytmh_request(uint64_t id, const uint8_t *url, size_t url_n, const uint8_t *head, size_t head_n,
                   const uint8_t *body, size_t body_n, uint32_t timeout_ms);
@@ -92,6 +98,7 @@ int64_t ytmh_store_age(const uint8_t *key, size_t key_n); // seconds, -1: not th
 
 // Small things the standard library has no call for.
 uint64_t ytmh_sha1_hex(const uint8_t *s, size_t n, uint8_t *out, size_t out_n);
+uint64_t ytmh_sha256_hex(const uint8_t *s, size_t n, uint8_t *out, size_t out_n);
 uint64_t ytmh_timezone(uint8_t *out, size_t n);
 int32_t ytmh_utc_offset_minutes(void);
 
@@ -113,6 +120,8 @@ int dsp_ramped(int deck);
 uint32_t dsp_quiet_ms(int deck);
 int player_start(void);
 void player_stop(void);
+int chores_start(void);
+void chores_stop(void);
 int desktop_start(void);
 void desktop_stop(void);
 void net_get_image(uint64_t id, char *url, uint32_t px, uint64_t cache_key); // frees url

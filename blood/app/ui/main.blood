@@ -11,7 +11,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, fd: i32) {
         kind: .Standard { initial_size: ui.app.Size.new(s.w, s.h), min: .Some(ui.app.Size.new(720.0, 480.0)) }
         capacity: 2048
     })
-    sh.on_change { w => .Window { w: w.w, h: w.h, scale: w.scale } }
+    sh.on_change { w => .Window { w: w.w, h: w.h, scale: w.scale, focused: w.focused } }
     sh.fd(fd, .Wake)
     if s.playing || s.fading > 0 { sh.every("tick", std.time.millis(if s.now && s.on("visualizer") { 16 } else { 33 }), .Tick) }
 }
@@ -38,6 +38,11 @@ struct Loop {
     drawn: f32 = -1.0
     /// When the sleep timer goes off, 0: it's off.
     sleep_at: u64 = 0
+    /// What Discord shows and since when (Unix ms), how awake the computer is kept, and the song last told of.
+    card: str = ""
+    card_start: i64 = 0
+    awake: u32 = 0
+    told: u64 = 0
     /// The cover the background was last made from.
     sky: str = ""
 }
@@ -336,7 +341,7 @@ priv fn Loop.turn(mut l: Loop, mut s: State, mut r: ui.app.Runner<Win, Msg>, ask
     }
     if s.copied.len() > 0 { let text = s.copied.clone(); s.copied = ""; r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
     let second = s.position().to_u64()
-    if s.dirty || second != l.second { l.second = second; l.tell(s) }
+    if s.dirty || second != l.second { l.second = second; l.tell(s); l.presence(mut s) }
     s.dirty = false
     // The queue and place in the song, every few seconds at most.
     l.ticks += 1
@@ -347,7 +352,7 @@ fn keep_prefs(s: State) needs { Host } { let _ = Host.store_put("prefs", std.jso
 
 fn load_state() -> State needs { Host } {
     let prefs = std.json.decode<Prefs>(stored("prefs")) catch { _ => import_prefs() }
-    if prefs.imported < 3 { import_settings(mut prefs, prefs.imported) }
+    if prefs.imported < 4 { import_settings(mut prefs, prefs.imported) }
     let s = State.new(prefs)
     // The first frame shows what was there last time.
     for key in ["home", "liked"] { if move kept(key) is .Some(p) { s.pages.insert(key.clone(), move p) } }

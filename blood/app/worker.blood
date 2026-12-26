@@ -13,6 +13,8 @@ pub enum Ask {
     Dislike { id: str }
     Dial { song: bool, id: str, pin: bool }
     Lyrics { track: Track }
+    /// Parts of a video that aren't music, from SponsorBlock.
+    Skips { id: str }
     /// A song's comments: the first page, or the one `token` leads to.
     Talk { id: str, token: str, depth: u32 }
     /// Likes, answers or writes a comment.
@@ -39,6 +41,10 @@ pub enum Ask {
     Account
 }
 
+/// `of`: the length of the cut it was marked on, 0 when unknown.
+@derive(Copy)
+pub struct Skip { from: f64 = 0.0, to: f64 = 0.0, of: f64 = 0.0 }
+
 pub enum News {
     Page { key: str, page: Page, live: bool }
     More { key: str, page: Page }
@@ -46,6 +52,7 @@ pub enum News {
     Stream { generation: u64, stream: Stream }
     Lyrics { id: str, sources: Vec<Lyrics> }
     Meanings { all: Meanings }
+    Skips { id: str, all: Vec<Skip> }
     Remarks { id: str, token: str, page: Remarks, ok: bool, off: bool }
     RemarkSent { id: str, what: str, page: Remarks, ok: bool }
     /// The song joined the account's history: the page of it is out of date.
@@ -72,6 +79,7 @@ enum Want {
     Words { what: str, id: str }
     /// The song's panels, for its comments or its Related page.
     Panels { key: str }
+    Skips { id: str }
     Talk { id: str, token: str, depth: u32 }
     Remark { id: str, what: str }
     /// Better Lyrics' browser check, then the pass it buys.
@@ -323,6 +331,12 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         }
         .Lyrics { track } => w.words(track, news)
         .Mean { all } => w.mean(all, news)
+        .Skips { id } => {
+            // Asked for by the start of the id's hash, so the server never learns which song plays.
+            let b = Vec.filled<u8>(64, 0)
+            let _ = Host.sha256_hex(id, mut b)
+            w.send(Sent { want: .Skips { id }, url: "https://sponsor.ajay.app/api/skipSegments/${text_of(b, 4)}?categories=%5B%22music_offtopic%22%2C%22sponsor%22%2C%22selfpromo%22%2C%22interaction%22%5D&actionType=skip", body: "", head: "User-Agent: ytm-blood\n", signed: false, tries: 1 })
+        }
         .Talk { id, token, depth } => {
             if token.len() == 0 { w.call("next", "\"videoId\":${q(id)}", true, .Panels { key: "talk:$id" }) }
             else { w.call("next", "\"continuation\":${q(token)}", true, .Talk { id, token, depth }) }
@@ -489,6 +503,14 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
         .Remark { id, what } => {
             if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the ${if what == "like" { "like" } else { "comment" }}." }) }
             tell(news, .RemarkSent { id, what, page: read_remarks(v, 0), ok })
+        }
+        .Skips { id } => {
+            let all: Vec<Skip> = []
+            if ok && v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { if str_at(x, "videoID") == id { each(x, "segments") { g =>
+                let (from, to) = (number_at(g, "segment/0"), number_at(g, "segment/1"))
+                if str_at(g, "actionType") == "skip" && to > from + 0.5 { all.push(Skip { from, to, of: number_at(g, "videoDuration") }) }
+            } } } } }
+            tell(news, .Skips { id, all })
         }
         .Check => w.check_done(body)
         .Pass => { if ok { w.pass_in(v) } }

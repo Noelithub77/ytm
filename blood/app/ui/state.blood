@@ -43,7 +43,11 @@ struct Prefs {
     word_pins: Vec<Link> = []
     shifts: Vec<Link> = []
     aside: str = "lyrics"
+    points: Vec<Link> = []
 }
+
+/// How far the song playing got.
+struct Left { id: str = "", at: f64 = 0.0, long: f64 = 0.0 }
 
 struct State {
     page: str = "home"
@@ -98,6 +102,13 @@ struct State {
     shifts: Vec<Link> = []
     /// The song's position, moving evenly between the player's own steps.
     sing: f64 = 0.0
+    focused: bool = true
+    /// Parts of the playing song that aren't music, from and to, and the cut they were marked on.
+    skips: Vec<Skip> = []
+    skips_of: str = ""
+    /// Where long tracks were left, in seconds, and the one playing now.
+    points: Vec<Link> = []
+    left: Left = Left {}
     liked: Map<str, bool>
     dial_order: Vec<str> = []
     drag: Option<u64> = .None
@@ -208,7 +219,7 @@ struct State {
 enum Msg {
     Wake
     Tick
-    Window { w: f32, h: f32, scale: f32 }
+    Window { w: f32, h: f32, scale: f32, focused: bool }
     Go { key: str }
     /// A key that acts once however long it's held. A page's goes there, or home from there.
     Press { what: str }
@@ -358,7 +369,7 @@ fn State.new(p: Prefs) -> State {
         dial_order: p.dial_order.clone(), country: p.country.clone()
         set: settings_from(p.set)
         sorts: p.sorts.clone(), side_set: between(p.side_set, 200.0, 420.0), queue_set: between(p.queue_set, 280.0, 560.0)
-        word_pins: p.word_pins.clone(), shifts: p.shifts.clone(), aside: p.aside.clone(), talk: Talk { away: Map.new<str, Vec<Remark>>() }
+        word_pins: p.word_pins.clone(), shifts: p.shifts.clone(), aside: p.aside.clone(), points: p.points.clone(), talk: Talk { away: Map.new<str, Vec<Remark>>() }
     }
 }
 
@@ -369,9 +380,9 @@ fn State.prefs(s: State) -> Prefs {
         queue_open: s.queue_open, rail: s.rail
         dial_order: s.dial_order.clone(), country: s.country.clone()
         queue: s.queue.clone(), at: s.at, pos: s.position()
-        set: settings_kept(s.set), imported: 3
+        set: settings_kept(s.set), imported: 4
         sorts: s.sorts.clone(), side_set: s.side_set, queue_set: s.queue_set
-        word_pins: s.word_pins.clone(), shifts: s.shifts.clone(), aside: s.aside.clone()
+        word_pins: s.word_pins.clone(), shifts: s.shifts.clone(), aside: s.aside.clone(), points: s.points.clone()
     }
 }
 

@@ -52,7 +52,8 @@ fn State.start(mut s: State, fade: f64 = 0.0) {
     if s.at >= s.queue.len() { s.playing = false; return }
     let id = s.playing_id()
     s.playing = true
-    s.start_at = 0.0
+    s.left_at()
+    s.start_at = s.point(id)
     if s.ahead.ready && s.ahead.id == id && s.ahead.stream.url.len() > 0 {
         s.generation = s.ahead.generation
         s.loaded = true
@@ -83,6 +84,42 @@ priv fn State.began(mut s: State) {
     if s.on("autoplay") && s.at + 2 >= s.queue.len() && s.repeat is .Off { s.asks.push(.Radio { id: t.id.clone(), smart: false }) }
     s.follow()
     s.save = true
+}
+
+/// Long tracks (episodes, mixes) go on from where they were left: far enough in, and not
+/// near the end.
+priv const LONG_S: f64 = 1200.0
+fn note_point(mut points: Vec<Link>, id: str, at: f64, long: f64) {
+    if id.len() == 0 || at < 60.0 { return }
+    points = [p.clone() for p in points if p.name != id]
+    if long >= LONG_S && at + 60.0 < long { points.push(Link { name: id.clone(), id: "${at.to_u64()}" }) }
+    while points.len() > 200 { points = [points[i].clone() for i in 1..points.len()] }
+}
+test "a long track left partway is picked up there, and one played out starts over" {
+    let p: Vec<Link> = []
+    note_point(mut p, "ep", 1500.0, 3600.0)
+    note_point(mut p, "ep", 20.0, 3600.0)
+    note_point(mut p, "song", 120.0, 240.0)
+    assert p == [Link { name: "ep", id: "1500" }]
+    note_point(mut p, "ep", 3590.0, 3600.0)
+    assert p.len() == 0
+}
+priv fn State.left_at(mut s: State) { let x = s.left.clone(); note_point(mut s.points, x.id, x.at, x.long); s.left = Left {} }
+priv fn State.point(s: State, id: str) -> f64 { for p in s.points { if p.name == id { return std.num.parse_f64(p.id) ?? 0.0 } }; 0.0 }
+
+/// Goes past what isn't music, once: going back into it by hand plays it.
+priv fn State.skip_talk(mut s: State, at: f64) {
+    if !s.on("sponsorblock") { return }
+    let id = s.playing_id()
+    if s.skips_of != id { s.skips_of = id.clone(); s.skips = []; s.asks.push(.Skips { id }); return }
+    for i in 0..s.skips.len() {
+        let k = s.skips[i]
+        if at < k.from || at >= k.to - 0.5 || (k.of > 0.0 && std.f64.abs(k.of - s.player.duration) >= 3.0) { continue }
+        s.skips = [s.skips[j] for j in 0..s.skips.len() if j != i]
+        // To the end: the next song, as if it had ended.
+        if k.to >= s.player.duration - 1.0 { s.next(false) } else { s.seek(k.to) }
+        return
+    }
 }
 
 fn State.next(mut s: State, by_hand: bool) {
@@ -194,6 +231,8 @@ fn Loop.sounds(mut l: Loop, mut s: State) needs { Host, std.sys.Clock } {
         s.asks.push(.Played { id: id.clone() })
     }
     let at = s.player.position
+    s.left = Left { id: id.clone(), at, long: s.player.duration }
+    if s.player.duration > 0.0 && s.goal is .None && s.seeking is .None { s.skip_talk(at) }
     if s.stretch.id == id && s.stretch.to > 0.0 && s.goal is .None && s.seeking is .None && (at >= s.stretch.to || s.player.ended != 0) { let from = s.stretch.from; s.seek(from); return }
     if s.player.ended != 0 { if s.sleep == "end" { s.rest() } else { s.next(false) }; return }
     let long = s.player.duration

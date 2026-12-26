@@ -92,12 +92,20 @@ priv fn members(text: str) -> Vec<Link> {
 fn import_settings(mut p: Prefs, had: u32) needs { Host } {
     let file = rust_file("app.ron")
     if file.len() == 0 { return }
+    let left = std.json.Value.parse(ron_text(file, "resume_points")) ?? .Null
+    if p.points.len() == 0 && left.is_array() { for i in 0..left.len() { if left.at_view(i) is .Some(x) { p.points.push(Link { name: str_at(x, "0"), id: "${number_at(x, "1").to_u64()}" }) } } }
     if p.word_pins.len() == 0 { p.word_pins = members(ron_text(file, "lyric_pins")) }
     if p.shifts.len() == 0 { p.shifts = members(ron_text(file, "lyric_song_offsets")) }
     for x in all_settings() {
         // Changed here since the last time something was taken over: that stays.
         if had > 0 && [1u32 for l in p.set if l.name == x.key].len() > 0 { continue }
-        let to = ron_text(file, x.key)
+        let i = x.key.find("/") ?? x.key.len()
+        let to = ron_text(file, x.key[0..i].clone())
+        // One of a group kept as JSON: "discord/lines/0".
+        if i < x.key.len() {
+            let v = std.json.Value.parse(to) ?? .Null
+            to = if at(v, x.key[i + 1..x.key.len()].clone()) is .Some(y) { if y.as_bool() is .Some(b) { if b { "1" } else { "0" } } else { y.as_str() ?? "" } } else { "" }
+        }
         if to.len() == 0 { continue }
         // What older versions of it saved.
         if x.key == "normalize" { to = match to { "1" => "normal", "0" => "off", _ => to } }

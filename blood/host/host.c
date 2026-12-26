@@ -42,12 +42,14 @@ int32_t ytmh_start(void) {
     if (wake < 0) return -1;
     store_start(); // without a disk cache everything still loads, only slower
     if (image_start() || net_start() || player_start()) return -1;
+    chores_start();
     desktop_start(); // without a session bus the app still plays
     return 0;
 }
 
 void ytmh_stop(void) {
     desktop_stop();
+    chores_stop();
     player_stop();
     net_stop();
     image_stop();
@@ -149,16 +151,18 @@ int32_t ytmh_secret_save(const uint8_t *s, size_t n) {
     return ok;
 }
 
-uint64_t ytmh_sha1_hex(const uint8_t *s, size_t n, uint8_t *out, size_t out_n) {
+static uint64_t hash_hex(const EVP_MD *kind, const uint8_t *s, size_t n, uint8_t *out, size_t out_n) {
     uint8_t d[EVP_MAX_MD_SIZE];
     unsigned len = 0;
-    if (out_n < 40 || !EVP_Digest(s, n, d, &len, EVP_sha1(), NULL)) return 0;
-    for (unsigned i = 0; i < 20; i++) {
+    if (!EVP_Digest(s, n, d, &len, kind, NULL) || out_n < len * 2) return 0;
+    for (unsigned i = 0; i < len; i++) {
         out[i * 2] = "0123456789abcdef"[d[i] >> 4];
         out[i * 2 + 1] = "0123456789abcdef"[d[i] & 15];
     }
-    return 40;
+    return len * 2;
 }
+uint64_t ytmh_sha1_hex(const uint8_t *s, size_t n, uint8_t *out, size_t out_n) { return hash_hex(EVP_sha1(), s, n, out, out_n); }
+uint64_t ytmh_sha256_hex(const uint8_t *s, size_t n, uint8_t *out, size_t out_n) { return hash_hex(EVP_sha256(), s, n, out, out_n); }
 
 uint64_t ytmh_timezone(uint8_t *out, size_t n) {
     char link[PATH_MAX];

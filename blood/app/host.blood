@@ -38,6 +38,10 @@ shareable extern service Host {
     fn gpu_us() -> u64 = "ytmh_gpu_us"
     fn wake() = "ytmh_wake"
     fn wake_clear() = "ytmh_wake_clear"
+    fn card(json: [u8]) = "ytmh_card"
+    fn notify(song: [u8]) = "ytmh_notify"
+    fn awake(level: u32) = "ytmh_awake"
+    fn open(url: [u8]) = "ytmh_open"
     fn request(id: u64, url: [u8], head: [u8], body: [u8], timeout_ms: u32) = "ytmh_request"
     fn browser_check(id: u64) = "ytmh_browser_check"
     fn ask() = "ytmh_ask"
@@ -74,6 +78,7 @@ shareable extern service Host {
     fn store_put(key: [u8], body: [u8]) -> i32 = "ytmh_store_put"
     fn store_age(key: [u8]) -> i64 = "ytmh_store_age"
     fn sha1_hex(s: [u8], mut out: [u8]) -> u64 = "ytmh_sha1_hex"
+    fn sha256_hex(s: [u8], mut out: [u8]) -> u64 = "ytmh_sha256_hex"
     fn timezone(mut out: [u8]) -> u64 = "ytmh_timezone"
     fn utc_offset_minutes() -> i32 = "ytmh_utc_offset_minutes"
 }

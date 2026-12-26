@@ -132,7 +132,7 @@ fn Worker.words_in(mut w: Worker, what: str, id: str, ok: bool, status: u32, bod
             "youtube" => { let text: str = ""; each(v, "contents/sectionListRenderer/contents") { x => text.push(runs_at(x, "musicDescriptionShelfRenderer/description")) }; if text.trim().len() > 0 { [plain_words("yt-lyrics", text)] } else { [] } }
             _ => []
         }
-        for l in got { if l.sung() { w.gather.sources.push(Lyrics { id: id.clone(), ..l.clone() }) } }
+        for l in got { if l.sung() { w.gather.sources = [x.clone() for x in w.gather.sources if x.source != l.source]; w.gather.sources.push(Lyrics { id: id.clone(), ..l.clone() }) } }
         if what == "next" {
             let page: str = ""
             each(v, "contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs") { x => let to = str_at(x, "tabRenderer/endpoint/browseEndpoint/browseId"); if to.starts_with("MPLY") { page = to } }
@@ -189,7 +189,7 @@ priv fn from_stream(body: str, secs: f64) -> Vec<Lyrics> {
     }
     out
 }
-priv fn number_at(v: std.json.Value, path: str) -> f64 { if at(v, path) is .Some(x) { x.as_f64() ?? (std.num.parse_f64(x.as_str() ?? "") ?? 0.0) } else { 0.0 } }
+fn number_at(v: std.json.Value, path: str) -> f64 { if at(v, path) is .Some(x) { x.as_f64() ?? (std.num.parse_f64(x.as_str() ?? "") ?? 0.0) } else { 0.0 } }
 
 priv fn from_unison(v: std.json.Value, secs: f64) -> Vec<Lyrics> {
     let text = str_at(v, "data/lyrics")

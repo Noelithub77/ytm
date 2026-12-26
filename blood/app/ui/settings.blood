@@ -15,7 +15,7 @@ enum Control {
 
 struct Setting { tab: str, group: str = "", key: str, name: str, about: str = "", kind: Control = .Toggle, first: str = "0", needs: str = "" }
 
-const SET_TABS: [str; 6] = ["Playback", "Sound", "Equalizer", "Effects", "Lyrics", "Look"]
+const SET_TABS: [str; 7] = ["Playback", "Sound", "Equalizer", "Effects", "Lyrics", "Look", "Connections"]
 
 fn all_settings() -> Vec<Setting> {
     [
@@ -27,6 +27,9 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Playback", key: "crossfade_skips", name: "Crossfade when skipping", needs: "crossfade" }
         Setting { tab: "Playback", key: "skip_silence", name: "Skip silence at the end", about: "Goes on once a song has been quiet for a few seconds" }
         Setting { tab: "Playback", key: "resume_on_open", name: "Resume when the app opens", about: "Plays the last song on from where it stopped" }
+        Setting { tab: "Playback", key: "sponsorblock", name: "Skip what isn't music", about: "Talking and sponsors in music videos, as SponsorBlock's users marked them" }
+        Setting { tab: "Playback", key: "song_notifications", name: "Song notifications", about: "When a song starts while the window is in the background" }
+        Setting { tab: "Playback", key: "keep_screen_on", name: "Keep the screen on", about: "While music plays" }
         Setting { tab: "Playback", key: "comments", name: "Comments", about: "A song's YouTube comments, in Now playing" }
         Setting { tab: "Sound", key: "normalize", name: "Volume normalization", about: "Songs play at the same level", kind: .Choice { options: [("off", "Off"), ("normal", "Normal"), ("quiet", "Quiet")] }, first: "normal" }
         Setting { tab: "Sound", key: "log_volume", name: "Logarithmic volume", about: "The slider follows how ears hear loudness", first: "1" }
@@ -55,6 +58,21 @@ fn all_settings() -> Vec<Setting> {
         Setting { tab: "Look", key: "anim_bg", name: "Animated background", about: "The cover's colors drift while music plays", first: "1" }
         Setting { tab: "Look", key: "reactive_bg", name: "Pulse with the music", about: "The background swells with the beat", first: "1", needs: "anim_bg" }
         Setting { tab: "Look", key: "visualizer", name: "Visualizer", about: "Bars along the bottom of Now playing" }
+        Setting { tab: "Connections", group: "Discord", key: "discord_enabled", name: "Show the song on Discord", about: "\"Listening to\" with the cover and a progress bar" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/when_paused", name: "While paused too", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/hide_details", name: "Hide what's playing", about: "Only that you're listening", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/status", name: "In the member list", kind: .Choice { options: [("name", "App name"), ("line1", "First line"), ("line2", "Second line")] }, first: "line1", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/lines/0", name: "First line", kind: .Choice { options: [("title", "Song title"), ("artist", "Artist"), ("album", "Album"), ("nothing", "Nothing")] }, first: "title", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/links/0", name: "First line opens its page", first: "1", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/lines/1", name: "Second line", kind: .Choice { options: [("title", "Song title"), ("artist", "Artist"), ("album", "Album"), ("nothing", "Nothing")] }, first: "artist", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/links/1", name: "Second line opens its page", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/art", name: "Cover", first: "1", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/art_link", name: "Cover opens the album", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/lines/2", name: "Over the cover", kind: .Choice { options: [("title", "Song title"), ("artist", "Artist"), ("album", "Album"), ("nothing", "Nothing")] }, first: "album", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/progress", name: "Progress bar", first: "1", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/show_buttons", name: "Buttons", about: "Only others see them", first: "1", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/buttons/0", name: "First button", kind: .Choice { options: [("none", "None"), ("song", "Song"), ("artist", "Artist"), ("album", "Album")] }, first: "song", needs: "discord_enabled" }
+        Setting { tab: "Connections", group: "Discord", key: "discord/buttons/1", name: "Second button", kind: .Choice { options: [("none", "None"), ("song", "Song"), ("artist", "Artist"), ("album", "Album")] }, first: "none", needs: "discord_enabled" }
     ]
 }
 
