@@ -242,7 +242,7 @@ void chores_stop(void) {
 
 static void hypr(const char *what) {
     char line[512];
-    snprintf(line, sizeof line, "hl.dsp.window.%s", what);
+    snprintf(line, sizeof line, "hl.dsp.%s", what);
     char *argv[] = { "hyprctl", "dispatch", line, NULL };
     posix_spawn_file_actions_t quiet;
     posix_spawn_file_actions_init(&quiet);
@@ -251,20 +251,21 @@ static void hypr(const char *what) {
     if (!posix_spawnp(&pid, argv[0], &quiet, NULL, argv, host_env())) waitpid(pid, NULL, 0);
     posix_spawn_file_actions_destroy(&quiet);
 }
+#define MINE "window = \"class:^(ytm)$\""
+void window_focus(void) { if (getenv("HYPRLAND_INSTANCE_SIGNATURE")) hypr("focus({ " MINE " })"); }
 void ytmh_window_small(uint32_t on, uint32_t w, uint32_t h) {
     if (!getenv("HYPRLAND_INSTANCE_SIGNATURE") || getenv("YTM_NO_DESKTOP")) return;
     // Whether it floated before, from its line in the list of windows.
     static int floated;
-#define MINE "window = \"class:^(ytm)$\""
     char s[256];
     if (on) {
         FILE *f = popen("hyprctl clients -j | tr -d '\\n' | grep -o '\"floating\": [a-z]*[^{]*\"class\": \"ytm\"' | tail -n 1", "r");
         *s = 0;
         if (f) { if (!fgets(s, sizeof s, f)) *s = 0; pclose(f); }
         floated = !strncmp(s, "\"floating\": true", 16);
-        hypr("float({ action = \"set\", " MINE " })");
-        snprintf(s, sizeof s, "resize({ x = %u, y = %u, " MINE " })", w, h);
+        hypr("window.float({ action = \"set\", " MINE " })");
+        snprintf(s, sizeof s, "window.resize({ x = %u, y = %u, " MINE " })", w, h);
         hypr(s);
-    } else if (!floated) hypr("float({ action = \"unset\", " MINE " })");
-    else hypr("resize({ x = 1280, y = 800, " MINE " })");
+    } else if (!floated) hypr("window.float({ action = \"unset\", " MINE " })");
+    else hypr("window.resize({ x = 1280, y = 800, " MINE " })");
 }

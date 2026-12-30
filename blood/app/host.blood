@@ -42,6 +42,8 @@ struct Overlay {
 
 /// Every call is safe from any thread; `reply_*` belong to the worker and `image_*` to the UI.
 shareable extern service Host {
+    /// Whether this is the only copy. If not, the running one shows itself, on `address` if given.
+    fn claim(address: [u8]) -> i32 = "ytmh_claim"
     fn start() -> i32 = "ytmh_start"
     fn stop() = "ytmh_stop"
     fn wake_fd() -> i32 = "ytmh_wake_fd"

@@ -10,7 +10,7 @@ The main app, written in [Blood](https://github.com/anomalyco/blood) with its na
 | `./chk` | Type-checks, in about 6 seconds |
 | `./build.sh` | Builds `target/ytm` |
 | `cd app && blood test` | Runs the tests |
-| `host/tests/run.sh` | Checks the equalizer, limiter and the rest of the sound against what they should measure |
+| `host/tests/run.sh` | Checks the sound (equalizer, limiter and the rest) against what it should measure, and that only one copy runs |
 | `./shoot DIR STEP...` | Runs it offscreen, silent and read-only, with `DIR` as its data folder |
 
 `./shoot DIR wait:300 go:liked wait:2000 shot:/tmp/a.png` takes a picture. `time:500` scrolls that many frames and prints what each took, the GPU's time included (`YTM_W=2560 YTM_H=1440` for the size). `click:X,Y`, `drag:X,Y,TOX,TOY` with `up:X,Y`, `key:CODE,MODS` and `type:WORDS` act as the pointer and keyboard do. `set:KEY=VALUE` changes a setting and `open:ADDRESS` follows a link. The other steps are in `app/ui/main.blood`. Downloads go to `DIR/music`. In a window, `YTM_TRACE=1` prints each frame of a scroll.
@@ -32,6 +32,8 @@ The main app, written in [Blood](https://github.com/anomalyco/blood) with its na
 | MPRIS | `org.mpris.MediaPlayer2.ytm` |
 | Now-playing socket | `$XDG_RUNTIME_DIR/ytm.sock` |
 | Data | `~/.local/share/ytm` |
+
+Only one copy runs per desktop, so only it has the media keys and the socket: it holds a lock on `$XDG_RUNTIME_DIR/ytm.lock` (`host/single.c`). A second launch has the first show its window, or open the address it was given, and exits. Test runs (`YTM_NO_DESKTOP`) don't take part.
 
 The toolkit makes the class from the window's first title, so `TITLE` in `main.blood` is what sets it. The Rust app keeps `ytm-rs`, `ytm_rs` and `ytm-rs.sock`, so both can run at once.
 

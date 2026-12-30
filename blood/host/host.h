@@ -108,11 +108,13 @@ uint64_t ytmh_video_size(void);
 int32_t ytmh_video_take(uint8_t *out, size_t n, uint32_t glow); // `glow`: the background follows it
 void sky_light(const uint8_t *rgbx, size_t stride, uint32_t w, uint32_t h);
 void ytmh_window_small(uint32_t on, uint32_t w, uint32_t h); // to the mini player's size and back (Hyprland)
+void window_focus(void);
 void video_stop(void);
 const char *host_gpu(void); // its /dev/dri node, or ""
 char **host_env(void);      // for programs started from here
 void ytmh_tray(uint32_t on, uint32_t playing, uint32_t shown, const uint8_t *song, size_t n);
 void tray_stop(void);
+int32_t ytmh_claim(const uint8_t *address, size_t n); // before `start`: 0 when a running copy was told instead
 int32_t ytmh_owns_desktop(void); // this app, not the Rust one, has the socket and media keys
 
 // The disk cache. `get` returns the length even when it didn't fit; an empty body deletes.

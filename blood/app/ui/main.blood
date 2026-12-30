@@ -584,14 +584,15 @@ priv fn spread(name: str, mut took: Vec<u64>) needs { std.sys.Stdio } {
 
 pub fn ytm.main() {
     provide { std.sys.Host, std.tasks.PoolTasks, Host, ui.WindowHost } {
+        let script = std.os.args()
+        let offscreen = script.len() > 0 && script[0] == "--script"
+        if !offscreen && Host.claim(if script.len() > 0 { script[0] } else { "" }) == 0 { return }
         if Host.start() != 0 { std.sys.Stdio.eprintln("The sound and network library didn't start."); return }
         let read_only = (std.os.env("YTM_READ_ONLY") ?? "").len() > 0
         let asks = std.sync.Channel.new<Ask>(0)
         let news = std.sync.Channel.new<News>(0)
         scope {
             let worker = fork { work(asks, news, read_only) }
-            let script = std.os.args()
-            let offscreen = script.len() > 0 && script[0] == "--script"
             let r = if offscreen { ui.app.Runner.open_headless<Win, Msg>(.Scale1x) } else { ui.app.Runner.open<Win, Msg>() }
             fonts(mut r)
             Host.place_overlay([Overlay {}])
