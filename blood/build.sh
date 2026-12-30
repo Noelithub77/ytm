@@ -12,4 +12,4 @@ fonts="$HOME/.local/lib/ytm/fonts"
 mkdir -p "$fonts"
 for f in Regular Medium SemiBold ExtraBold; do cp -u "$here/../assets/fonts/Inter-$f.ttf" "$fonts/"; done
 cp -u "$here/icons/icons.ttf" "$fonts/"
-BLOOD_CC="$cc" exec ~/.blood/bin/blood build --lto=thin "$@" ytm.main -o "$here/target/ytm"
+BLOOD_CC="$cc" exec "$here/compiler" build --lto=thin "$@" ytm.main -o "$here/target/ytm"

@@ -121,7 +121,7 @@ case $cmd in
     ;;
 
   deploy)
-    [[ -x ~/.blood/bin/blood ]] || { log "the Blood toolchain isn't installed: see blood/README.md"; exit 1; }
+    [[ -x ~/.blood/toolchains/v0.0.25/blood ]] || { log "Blood 0.0.25 isn't installed: see blood/README.md"; exit 1; }
     start=$(date +%s)
     "$root/blood/build.sh" >&2
     built=$(( $(date +%s) - start ))

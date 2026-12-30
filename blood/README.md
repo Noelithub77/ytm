@@ -9,7 +9,7 @@ The main app, written in [Blood](https://github.com/anomalyco/blood) with its na
 | `../ops deploy [--restart]` | Builds and installs it as `ytm`. `../ops rollback` undoes it |
 | `./chk` | Type-checks, in about 6 seconds |
 | `./build.sh` | Builds `target/ytm` |
-| `cd app && blood test` | Runs the tests |
+| `cd app && ../compiler test` | Runs the tests |
 | `host/tests/run.sh` | Checks the sound (equalizer, limiter and the rest) against what it should measure, and that only one copy runs |
 | `./shoot DIR STEP...` | Runs it offscreen, silent and read-only, with `DIR` as its data folder |
 
@@ -73,7 +73,7 @@ The screen is 165 Hz and wired to the Intel GPU, so a frame has 6 ms.
 
 ## Setting up a machine
 
-1. Install Blood 0.0.23 in `~/.blood`.
+1. Install Blood in `~/.blood`, then `blood toolchain install 0.0.25`. `./compiler` runs that version, whichever is the default.
 2. Unpack a [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) release (v29) in `~/.local/wgpu-native`.
 3. Install clang, `mpv`, `gdk-pixbuf2`, `libsecret`, `curl`, `sqlite` and Noto fonts.
 4. Run `../ops deploy`.

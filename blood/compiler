@@ -1,0 +1,4 @@
+#!/bin/sh
+# The Blood this app is written for. The default one moves on, and 0.0.26 renamed parts of
+# the UI package; Blood's own per-project pin starts at 0.0.26 too.
+exec ~/.blood/toolchains/v0.0.25/blood "$@"

@@ -1,3 +1,6 @@
 #!/bin/sh
-# Type-checks the app, shortest useful report.
-cd "$(dirname "$0")/app" && ~/.blood/bin/blood check . 2>&1 | grep -vE 'blood/pkgs|variadic_from' | grep -E '^refused|^\[|^ *-->|^[0-9]+ \|' | cut -c1-330 | head -${1:-90}
+# Type-checks the app, shortest useful report. Fails when the check does.
+cd "$(dirname "$0")/app" || exit 1
+out=$(../compiler check . 2>&1) && exit 0
+printf '%s\n' "$out" | grep -E '^refused|^error|^\[|^ *-->|^[0-9]+ \|' | cut -c1-330 | head -"${1:-90}"
+exit 1
