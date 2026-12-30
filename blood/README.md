@@ -33,7 +33,7 @@ The main app, written in [Blood](https://github.com/anomalyco/blood) with its na
 | Now-playing socket | `$XDG_RUNTIME_DIR/ytm.sock` |
 | Data | `~/.local/share/ytm` |
 
-Only one copy runs per desktop, so only it has the media keys and the socket: it holds a lock on `$XDG_RUNTIME_DIR/ytm.lock` (`host/single.c`). A second launch has the first show its window, or open the address it was given, and exits. Test runs (`YTM_NO_DESKTOP`) don't take part.
+Only one copy runs per desktop: it holds a lock on `$XDG_RUNTIME_DIR/ytm.lock` (`host/single.c`). A second launch has the first show its window, or open the address it was given, and exits. Test runs (`YTM_NO_DESKTOP`) don't take part.
 
 The toolkit makes the class from the window's first title, so `TITLE` in `main.blood` is what sets it. The Rust app keeps `ytm-rs`, `ytm_rs` and `ytm-rs.sock`, so both can run at once.
 

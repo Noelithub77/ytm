@@ -115,7 +115,6 @@ char **host_env(void);      // for programs started from here
 void ytmh_tray(uint32_t on, uint32_t playing, uint32_t shown, const uint8_t *song, size_t n);
 void tray_stop(void);
 int32_t ytmh_claim(const uint8_t *address, size_t n); // before `start`: 0 when a running copy was told instead
-int32_t ytmh_owns_desktop(void); // this app, not the Rust one, has the socket and media keys
 
 // The disk cache. `get` returns the length even when it didn't fit; an empty body deletes.
 uint64_t ytmh_store_get(const uint8_t *key, size_t key_n, uint8_t *out, size_t n);

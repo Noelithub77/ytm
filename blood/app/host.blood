@@ -103,7 +103,6 @@ shareable extern service Host {
     fn command_next(mut out: [u8]) -> i32 = "ytmh_command_next"
     fn publish(which: u32, line: [u8]) = "ytmh_publish"
     fn media(fields: [u8], playing: u32, position: f64, duration: f64, volume: f64) = "ytmh_media"
-    fn owns_desktop() -> i32 = "ytmh_owns_desktop"
     fn store_get(key: [u8], mut out: [u8]) -> u64 = "ytmh_store_get"
     fn store_put(key: [u8], body: [u8]) -> i32 = "ytmh_store_put"
     fn store_age(key: [u8]) -> i64 = "ytmh_store_age"

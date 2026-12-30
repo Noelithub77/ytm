@@ -1,5 +1,4 @@
-// One copy of the app per desktop, so only it has the media keys and the now-playing socket.
-// It holds a lock for as long as it runs; one started after it has it show its window, or
+// One copy of the app per desktop. It holds a lock for as long as it runs; one started after it has it show its window, or
 // open an address, and leaves.
 #include "host.h"
 #include <errno.h>
@@ -15,10 +14,7 @@
 #include <unistd.h>
 
 // Tells the running copy. 0 when it isn't listening: still starting, or on its way out.
-static int hand_over(const uint8_t *address, size_t n) {
-    struct sockaddr_un a = { .sun_family = AF_UNIX };
-    const char *dir = getenv("XDG_RUNTIME_DIR");
-    if (!dir || snprintf(a.sun_path, sizeof a.sun_path, "%s/ytm.sock", dir) >= (int)sizeof a.sun_path) return 0;
+static int hand_over(struct sockaddr_un a, const uint8_t *address, size_t n) {
     char line[4096] = "{\"cmd\":\"raise\"}\n";
     size_t k = strlen(line);
     if (n && n < 1024) {
@@ -43,6 +39,8 @@ int32_t ytmh_claim(const uint8_t *address, size_t n) {
     if (!dir || !*dir) return 1;
     char path[PATH_MAX];
     snprintf(path, sizeof path, "%s/ytm.lock", dir);
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    if (snprintf(a.sun_path, sizeof a.sun_path, "%s/ytm.sock", dir) >= (int)sizeof a.sun_path) return 1;
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     // Without a lock to ask, opening twice is better than not opening.
     if (fd < 0) return 1;
@@ -50,8 +48,9 @@ int32_t ytmh_claim(const uint8_t *address, size_t n) {
     for (int i = 0; i < 100; i++) {
         int mine = !flock(fd, LOCK_EX | LOCK_NB) || errno != EWOULDBLOCK;
         // One that answers without the lock is from before there was one, or its file was removed.
-        if (hand_over(address, n)) { window_focus(); break; }
-        if (mine) return 1; // held until this process ends
+        if (hand_over(a, address, n)) { window_focus(); break; }
+        // The lock is held until this process ends. A socket still there is from a crash.
+        if (mine) { unlink(a.sun_path); return 1; }
         nanosleep(&(struct timespec){ .tv_nsec = 50000000 }, NULL);
     }
     close(fd);

@@ -1,6 +1,5 @@
 // Media keys (MPRIS) and the now-playing bridge, under the Rust app's names, so the
-// Hyprland bindings and the shell widget work with whichever app is open. The app already
-// running keeps them; this one takes over when it quits.
+// Hyprland bindings and the shell widget work with it.
 #include "host.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -12,7 +11,6 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 #include <systemd/sd-bus.h>
 #include <time.h>
@@ -31,8 +29,7 @@ enum { ID, TITLE, ARTIST, ALBUM, COVER, REPEAT, SHUFFLE, FIELDS };
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t thread;
-static int nudge = -1, listener = -1, stopping, started, owns;
-static ino_t inode;
+static int nudge = -1, listener = -1, stopping, started;
 static char sock_path[108];
 static Client clients[CLIENTS];
 static Cmd *first, *last;
@@ -103,13 +100,6 @@ void ytmh_media(const uint8_t *fields, size_t n, uint32_t is_playing, double pos
     pthread_mutex_unlock(&mu);
     free(all);
     poke();
-}
-
-int32_t ytmh_owns_desktop(void) {
-    pthread_mutex_lock(&mu);
-    int o = owns;
-    pthread_mutex_unlock(&mu);
-    return o;
 }
 
 // ---- MPRIS
@@ -239,33 +229,12 @@ static void tell(Client *c, const char *line) {
     if (send(c->fd, line, n, MSG_NOSIGNAL | MSG_DONTWAIT) != (ssize_t)n) hang_up(c);
 }
 
-static void take_socket(void) {
-    struct stat s;
-    if (listener >= 0) {
-        if (!stat(sock_path, &s) && s.st_ino == inode) return;
-        // Another app put its own socket here, so it has the desktop now.
-        close(listener);
-        listener = -1;
-        for (int i = 0; i < CLIENTS; i++) if (clients[i].fd >= 0) hang_up(&clients[i]);
-        pthread_mutex_lock(&mu);
-        owns = 0;
-        pthread_mutex_unlock(&mu);
-        return;
-    }
+static void open_socket(void) {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     strcpy(a.sun_path, sock_path);
-    int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    int alive = !connect(probe, (struct sockaddr *)&a, sizeof a);
-    close(probe);
-    if (alive) return;
-    unlink(sock_path); // left by a run that didn't end cleanly
     int l = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 8) || stat(sock_path, &s)) { close(l); return; }
+    if (bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 8)) { fprintf(stderr, "now-playing socket: %s\n", strerror(errno)); close(l); return; }
     listener = l;
-    inode = s.st_ino;
-    pthread_mutex_lock(&mu);
-    owns = 1;
-    pthread_mutex_unlock(&mu);
 }
 
 static void hear(Client *c) {
@@ -286,7 +255,6 @@ static void hear(Client *c) {
 
 static void *run(void *_) {
     (void)_;
-    double checked = 0;
     for (;;) {
         pthread_mutex_lock(&mu);
         int stop = stopping, say[2] = { lines_new[0], lines_new[1] }, media = media_new, jump = seeked;
@@ -299,7 +267,6 @@ static void *run(void *_) {
             free(out[w]);
         }
         if (stop) return NULL;
-        if (now() - checked > 2) { checked = now(); if (*sock_path) take_socket(); }
         struct pollfd p[CLIENTS + 3];
         int n = 0;
         p[n++] = (struct pollfd){ .fd = nudge, .events = POLLIN };
@@ -338,10 +305,12 @@ int desktop_start(void) {
     if (getenv("YTM_NO_DESKTOP")) return 0;
     const char *dir = getenv("XDG_RUNTIME_DIR");
     if (dir && *dir && strlen(dir) < 80) snprintf(sock_path, sizeof sock_path, "%s/ytm.sock", dir);
+    if (*sock_path) open_socket();
     nudge = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (sd_bus_open_user(&bus) >= 0) {
         sd_bus_add_object_vtable(bus, NULL, PATH, "org.mpris.MediaPlayer2", root_table, NULL);
         sd_bus_add_object_vtable(bus, NULL, PATH, PLAYER, player_table, NULL);
+        // Queued: a copy that just quit may still be letting go of it.
         int r = sd_bus_request_name(bus, NAME, SD_BUS_NAME_QUEUE);
         if (r < 0) fprintf(stderr, "media keys: %s\n", strerror(-r));
     }
@@ -357,6 +326,5 @@ void desktop_stop(void) {
     poke();
     pthread_join(thread, NULL);
     if (bus) sd_bus_flush_close_unref(bus);
-    struct stat s;
-    if (listener >= 0 && !stat(sock_path, &s) && s.st_ino == inode) unlink(sock_path);
+    if (listener >= 0) unlink(sock_path);
 }
