@@ -294,8 +294,8 @@ fn card(mut v: ui.View<Msg>, s: State, c: Card, shelf: u64, ix: u64, side: f32, 
 }
 
 fn card_menu(c: Card, x: f32, y: f32) -> Menu { Menu { x, y, track: c.track.clone(), card: c.clone(), song: c.kind is .Song, dial: c.dial } }
-fn track_menu(t: Track, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: Card { id: t.id.clone(), title: t.title.clone() }, song: true, dial: true } }
-priv fn row_menu(t: Track, as_: RowAs, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: Card { id: t.id.clone(), title: t.title.clone() }, song: true, dial: true, place: if as_.queued { "queue" } else if as_.paged { "page" } else { "" }, row: as_.ix } }
+fn track_menu(t: Track, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: song_card(t), song: true, dial: true } }
+priv fn row_menu(t: Track, as_: RowAs, x: f32, y: f32) -> Menu { Menu { x, y, track: t.clone(), card: song_card(t), song: true, dial: true, place: if as_.queued { "queue" } else if as_.paged { "page" } else { "" }, row: as_.ix } }
 
 fn songs(mut v: ui.View<Msg>, s: State, z: Sizes, shelf: u64, row: u64) {
     let .Some(p) = s.pages.get_view(s.page) else { return }

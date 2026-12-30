@@ -1,7 +1,6 @@
-// Better Lyrics gives a day's pass to whoever gets through its browser check. The Rust app has
-// a window for that page (`ytm-rs --turnstile PROFILE`), shown only when the check wants a
-// person, and prints "token …". This runs it and hands back what it printed; and the same for
-// `ytm-login`, the Google sign-in window (login/login.c).
+// `ytm-login`, the browser windows beside the app: the Google sign-in, and with `--check
+// PROFILE` Better Lyrics' own page, which gives a day's pass to whoever gets through and mostly
+// needs nobody. This runs it and hands back what it printed.
 #include "host.h"
 #include <errno.h>
 #include <pthread.h>
@@ -23,16 +22,13 @@ static void *run(void *arg) {
     char bin[4096], profile[4096];
     const char *off = getenv("YTM_CHECK"); // "0" in offscreen runs: it may open a window
     if (off && !strcmp(off, "0")) { net_answer(id, 0, NULL, 0); return NULL; }
-    if (job.login) {
-        // Installed beside the app.
-        ssize_t len = readlink("/proc/self/exe", bin, sizeof bin - 16);
-        bin[len > 0 ? len : 0] = 0;
-        char *cut = strrchr(bin, '/');
-        strcpy(cut ? cut + 1 : bin, "ytm-login");
-    } else snprintf(bin, sizeof bin, "%s/.local/lib/ytm-rs/ytm-rs", getenv("HOME"));
+    // Installed beside the app.
+    ssize_t len = readlink("/proc/self/exe", bin, sizeof bin - 16);
+    bin[len > 0 ? len : 0] = 0;
+    char *cut = strrchr(bin, '/');
+    strcpy(cut ? cut + 1 : bin, "ytm-login");
     snprintf(profile, sizeof profile, "%s/webview-lyrics", host_data_dir());
-    char *check[] = { bin, "--turnstile", profile, "en-US", NULL }, *login[] = { bin, NULL };
-    char **argv = job.login ? login : check;
+    char *argv[] = { bin, job.login ? NULL : "--check", profile, NULL };
     enum { MOST = 65536 };
     int out[2];
     uint8_t *said = malloc(MOST);

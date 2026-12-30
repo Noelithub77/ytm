@@ -95,19 +95,6 @@ void ytmh_stop(void) {
 
 int32_t ytmh_wake_fd(void) { return wake; }
 
-uint64_t ytmh_rust_file(const uint8_t *name, size_t n, uint8_t *out, size_t cap) {
-    char path[PATH_MAX];
-    const char *own = getenv("YTM_DATA_DIR"), *x = getenv("XDG_DATA_HOME");
-    if (own && *own) snprintf(path, sizeof path, "%s/%.*s", own, (int)n, name);
-    else if (x && *x) snprintf(path, sizeof path, "%s/ytm-rs/%.*s", x, (int)n, name);
-    else snprintf(path, sizeof path, "%s/.local/share/ytm-rs/%.*s", getenv("HOME"), (int)n, name);
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    size_t got = fread(out, 1, cap, f);
-    fclose(f);
-    return got;
-}
-
 int32_t ytmh_readable(const uint8_t *path, size_t n) {
     char p[PATH_MAX];
     snprintf(p, sizeof p, "%.*s", (int)n, path);

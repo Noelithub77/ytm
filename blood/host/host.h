@@ -31,7 +31,7 @@ typedef struct {
 
 int32_t ytmh_start(void);
 void ytmh_stop(void);
-uint64_t ytmh_rust_file(const uint8_t *name, size_t n, uint8_t *out, size_t cap); uint64_t ytmh_gpu_us(void);
+uint64_t ytmh_gpu_us(void);
 int32_t ytmh_readable(const uint8_t *path, size_t n);
 uint64_t ytmh_work(void);
 uint64_t ytmh_cpu_us(void); // this thread's own work so far, for timing frames
@@ -52,7 +52,7 @@ int32_t ytmh_reply_wait(HostEvent *out);          // waits; 0 once stopped
 // Downloads a song and tags it; answers with the path it got. Fields split by \x1f: fetch.c.
 void ytmh_fetch(uint64_t id, const uint8_t *fields, size_t n);
 int32_t ytmh_remove(const uint8_t *path, size_t n);
-void ytmh_browser_check(uint64_t id); // Better Lyrics' own page in a web view, by the Rust app; its answer comes as a reply
+void ytmh_browser_check(uint64_t id); // Better Lyrics' own page in a web view, by ytm-login; its answer comes as a reply
 void ytmh_sign_in(uint64_t id); // the same for the Google sign-in window: "cookie …"
 // Listens to what the computer plays and asks Shazam what it is (listen.c). The reply is
 // Shazam's JSON, "" for no match, "cancelled", or "failed …". `skip_ms`: how much to leave out first.

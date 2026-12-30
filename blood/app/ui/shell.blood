@@ -358,7 +358,7 @@ priv fn player_bar(mut v: ui.View<Msg>, s: State) {
                     v.spacer("g", pt(8.0), pt(1.0))
                     heart(mut v, "like", 36.0, 19.0, s.likes(t.id), ink(s.accent), .LikePlaying)
                     let pinned = s.is_pinned(t.id)
-                    button(mut v, "pin", if pinned { I_UNPIN } else { I_PIN }, 36.0, 17.0, if pinned { ink(TEXT) } else { ink(DIM) }, .PinPlaying)
+                    button(mut v, "pin", I_PIN, 36.0, 17.0, if pinned { ink(s.accent) } else { ink(DIM) }, .PinPlaying)
                     button(mut v, "nay", I_NAY, 36.0, 19.0, ink(DIM), .Dislike { track: t.clone() })
                     button(mut v, "more", I_MORE, 30.0, 18.0, ink(DIM), .MenuAt { menu: track_menu(t, 16.0 + 74.0 + tw + 108.0, s.h - BAR_H - 8.0) })
                 }
@@ -565,7 +565,7 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         items.push((I_ADD, "Add to playlist", .AddTo { tracks: [t.clone()] }))
         if m.place == "page" && s.owned() { items.push((I_MINUS, "Remove from playlist", .TakeOut { row: m.row })) }
     }
-    if m.dial { items.push((if pin { I_UNPIN } else { I_PIN }, if pin { "Unpin from Speed dial" } else { "Pin to Speed dial" }, .Pin { song: m.song, id: m.card.id.clone(), on: !pin })) }
+    if m.dial { items.push((if pin { I_UNPIN } else { I_PIN }, if pin { "Unpin from Speed dial" } else { "Pin to Speed dial" }, .Pin { card: m.card.clone(), on: !pin })) }
     if m.song {
         items.push((I_COPY, "Copy link", .Copy { text: "https://music.youtube.com/watch?v=${t.id}" }))
         items.push(("", "", .Nothing))
@@ -580,7 +580,7 @@ priv fn menu_items(s: State, m: Menu) -> Vec<(str, str, Msg)> {
         if artist { items.push((I_USER, "Go to artist", .Go { key: "artist:${t.artists[0].id}" })) }
         match s.files.lookup(t.id) {
             .None => items.push((I_DOWNLOAD, "Download", .Save { tracks: [t.clone()] }))
-            .Some(how) => if how == "ours" { items.push((I_TRASH, "Remove download", .Unsave { id: t.id.clone() })) }
+            .Some(_) => items.push((I_TRASH, "Remove download", .Unsave { id: t.id.clone() }))
         }
         items.push((I_INFO, "Song info", .Info { track: t.clone() }))
     } else if m.card.kind is .Playlist { items.push((I_COPY, "Copy link", .Copy { text: "https://music.youtube.com/playlist?list=${m.card.id}" })) }

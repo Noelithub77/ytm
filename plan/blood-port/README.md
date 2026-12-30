@@ -1,6 +1,6 @@
 # Port to Blood
 
-Goal: the Rust app's interface and behaviour in Blood, with a faster interface and quicker builds. Both stay installed to compare.
+Goal: the Rust app's interface and behaviour in Blood, with a faster interface and quicker builds. Done: the Blood app is the main one, `ytm`, and the Rust one was uninstalled on 31 December 2026. Its code stays in the repository as a reference.
 
 ## Decisions
 

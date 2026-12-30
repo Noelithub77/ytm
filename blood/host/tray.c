@@ -17,7 +17,7 @@
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t thread;
 static int up, stop, fresh, nudge = -1;
-static char song[256], icon[512];
+static char song[256];
 static int playing, shown;
 static uint32_t revision = 1;
 
@@ -58,7 +58,7 @@ static int item_get(sd_bus *b, const char *path, const char *iface, const char *
     if (!strcmp(p, "ItemIsMenu")) return sd_bus_message_append(r, "b", 0);
     if (!strcmp(p, "Menu")) return sd_bus_message_append(r, "o", "/MenuBar");
     if (!strcmp(p, "ToolTip")) { Entry s = entry(SONG); return sd_bus_message_append(r, "(sa(iiay)ss)", "", 0, "ytm", s.label); }
-    return sd_bus_message_append(r, "s", !strcmp(p, "Category") ? "ApplicationStatus" : !strcmp(p, "Id") ? "ytm" : !strcmp(p, "Title") ? "ytm" : !strcmp(p, "Status") ? "Active" : !strcmp(p, "IconName") ? icon : "");
+    return sd_bus_message_append(r, "s", !strcmp(p, "Category") ? "ApplicationStatus" : !strcmp(p, "Id") ? "ytm" : !strcmp(p, "Title") ? "ytm" : !strcmp(p, "Status") ? "Active" : !strcmp(p, "IconName") ? "ytm" : "");
 }
 static int item_call(sd_bus_message *m, void *u, sd_bus_error *e) {
     (void)u; (void)e;
@@ -219,9 +219,6 @@ void ytmh_tray(uint32_t on, uint32_t is_playing, uint32_t is_shown, const uint8_
     pthread_mutex_unlock(&mu);
     uint64_t one = 1;
     if (up) { (void)!write(nudge, &one, sizeof one); return; }
-    const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    snprintf(icon, sizeof icon, "%s%s/ytm-rs/icons/official.png", data && *data ? data : home ? home : "", data && *data ? "" : "/.local/share");
-    if (access(icon, R_OK)) strcpy(icon, "ytm-rs");
     if (nudge < 0) nudge = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     up = !pthread_create(&thread, NULL, run, NULL);
 }

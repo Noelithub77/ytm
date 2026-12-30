@@ -43,12 +43,12 @@ priv fn option_parts(s: State, t: Track) -> Vec<Choice_row> {
 
 priv fn icon_actions(s: State, t: Track) -> Vec<(str, str, Msg)> {
     let pin = s.is_pinned(t.id)
-    let ours = if s.files.lookup(t.id) is .Some(how) { how == "ours" } else { false }
+    let ours = s.files.lookup(t.id) is .Some(_)
     [
         (if s.likes(t.id) { I_LOVED } else { I_HEART }, if s.likes(t.id) { "Unlike" } else { "Like song" }, .Like { track: t.clone() })
         (I_NAY, "Dislike song", .Dislike { track: t.clone() })
         (I_ADD, "Add to playlist", .AddTo { tracks: [t.clone()] })
-        (if pin { I_UNPIN } else { I_PIN }, if pin { "Unpin from Speed dial" } else { "Pin to Speed dial" }, .Pin { song: true, id: t.id.clone(), on: !pin })
+        (if pin { I_UNPIN } else { I_PIN }, if pin { "Unpin from Speed dial" } else { "Pin to Speed dial" }, .Pin { card: song_card(t), on: !pin })
         (I_COPY, "Copy link", .Copy { text: "https://music.youtube.com/watch?v=${t.id}" })
         (if ours { I_TRASH } else { I_DOWNLOAD }, if ours { "Remove download" } else { "Download" }, if ours { .Unsave { id: t.id.clone() } } else { .Save { tracks: [t.clone()] } })
     ]

@@ -141,7 +141,6 @@ fn motion_url(v: std.json.Value, from: str) -> str {
 fn Worker.clip(mut w: Worker, track: Track, news: std.sync.Channel<News>) needs { Host, std.sys.Clock } {
     if track.album.name.len() == 0 || track.artists.len() == 0 { return }
     let known = std.json.decode<Clip>(stored("clip:${track.id}")) ?? Clip {}
-    if known.at == 0 { if at(std.json.Value.parse(rust_file("animated_covers2.json")) ?? .Null, track.id) is .Some(x) { known = Clip { url: str_at(x, "clip"), at: number_at(x, "at").to_u64() } } }
     if known.at > 0 && now_s() - known.at < (if known.url.len() > 0 { 30 } else { 3 }) * 86400 { if known.url.len() > 0 { tell(news, .Film { id: track.id.clone(), url: known.url.clone(), loop_: true }) }; return }
     if w.apple.len() == 0 { w.apple_try(track, .ApplePage { track: track.clone() }, "https://music.apple.com/us/browse"); return }
     w.apple_search(track)

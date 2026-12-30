@@ -5,8 +5,8 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-icon="${XDG_DATA_HOME:-$HOME/.local/share}/ytm-rs/icons/official.png"
-# The app (blood/) and the Rust one kept beside it.
+icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+# The app (blood/), and where the Rust version goes if it is ever installed again.
 lib="$HOME/.local/lib/ytm"
 exe="$lib/ytm"
 rust_lib="$HOME/.local/lib/ytm-rs"
@@ -22,8 +22,8 @@ Usage: ./ops <command> [--json]
                    keeping the old binary as ytm.previous. Add --restart to restart a
                    running app (playback stops); otherwise it uses the new build from
                    its next start.
-  rust             the same for the Rust version, "ytm Rust" (~/.local/lib/ytm-rs/ytm-rs,
-                   command ytm-rust). Takes minutes.
+  rust             install the old Rust version beside it as "ytm Rust" (command ytm-rust).
+                   Not installed normally. Takes minutes.
   rollback         put ytm.previous back, or with --rust ytm-rs.previous
   check            the Rust version's cargo clippy (warnings are errors) and cargo test
   sync-upstream    fetch grapedjuice/ytm-rs and merge its main into this branch
@@ -64,6 +64,9 @@ install_exe() {
 
 # desktop_entry ID NAME COMMENT EXEC [LINE]
 desktop_entry() {
+  mkdir -p "$icons/scalable/apps"
+  cp -f "$root/assets/icon/variants/official.svg" "$icons/scalable/apps/ytm.svg"
+  [[ -f "$icons/icon-theme.cache" ]] && gtk-update-icon-cache -qtf "$icons" 2>/dev/null || true
   cat > "$apps/$1.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -71,7 +74,7 @@ Name=$2
 GenericName=Music Player
 Comment=$3
 Exec=$4 %u
-Icon=$icon
+Icon=ytm
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=youtube;music;player;yt;

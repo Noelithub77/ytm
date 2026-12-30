@@ -161,7 +161,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         }
         .DialPin { n } => {
             let all = s.dials()
-            if n < all.len() { s.set_pin(all[n].kind is .Song, all[n].id, !all[n].pinned, mut c) }
+            if n < all.len() { s.set_pin(all[n], !all[n].pinned, mut c) }
         }
         .DialDrag { n, x, y, over } => { s.drag = .Some(n); s.drag_x = x; s.drag_y = y; s.drag_over = over }
         .DialDrop => {
@@ -337,7 +337,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         .Repeat => { s.repeat = match s.repeat { .Off => .All, .All => .One, .One => .Off }; s.save = true }
         .Like { track } => { s.menu = .None; s.popped = track.id.clone(); s.popping = true; s.like(track, mut c) }
         .LikePlaying => { if s.song() is .Some(t) { s.like(t, mut c) } }
-        .PinPlaying => { if s.song() is .Some(t) { let on = !s.is_pinned(t.id); s.set_pin(true, t.id, on, mut c) } }
+        .PinPlaying => { if s.song() is .Some(t) { let on = !s.is_pinned(t.id); s.set_pin(song_card(t), on, mut c) } }
         .Now { open } => { if !open || s.queue.len() > 0 { s.now = open; s.lyrics_home() } }
         .QueueOpen => { s.queue_open = !s.queue_open; s.sliding = ""; s.save = true }
         .Rail => { s.rail = !s.rail; s.sliding = ""; s.save = true }
@@ -414,7 +414,7 @@ priv fn act(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
             s.say("Added to the queue", mut c)
         }
         .Radio { track } => { s.menu = .None; s.play_list([track], 0, "") }
-        .Pin { song, id, on } => { s.menu = .None; s.set_pin(song, id, on, mut c) }
+        .Pin { card, on } => { s.menu = .None; s.set_pin(card, on, mut c) }
         .Copy { text } => { s.menu = .None; s.copied = text; s.say("Link copied", mut c) }
         .ToastOver { n } => { if n == s.toast_n { s.toast = ""; s.settle() } }
         .Country => { s.at_home = !s.at_home; s.open("charts", false) }
@@ -520,6 +520,7 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
         .Page { key, page, live: _ } => {
             // A change here that can still be taken back: YouTube hasn't heard of it.
             if s.undo is .Some(u) { if u.key == key { return false } }
+            if key == "home" { s.with_pins(mut page) }
             if s.pages.get_view(key) is .Some(old) {
                 // Most refreshes find nothing new, and then nothing moves.
                 if old == page { return false }
@@ -533,6 +534,8 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             if key == s.page { s.picked = []; if s.lift is .Some(l) { if l.place == "page" { s.lift = .None } } }
             s.put_page(key, move page)
         }
+        .Dials { page } => return s.dials_in(move page)
+        .PinRefused { id, on } => s.pin_refused(id, on, mut c)
         .More { key, page } => {
             if s.more_asked == key { s.more_asked = "" }
             let .Some(next) = s.pages.lookup(key) else { return false }
@@ -595,6 +598,7 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             let place = s.page.clone()
             s.pages = Map.new<str, Page>()
             s.liked = Map.new<str, bool>()
+            s.pinning = []
             s.edits += 1
             for key in ["home", "liked", "history", "library:playlists"] { s.asks.push(.Open { key: key.clone(), force: true }) }
             s.asks.push(.Account)
@@ -603,7 +607,7 @@ fn State.hear(mut s: State, move n: News, mut c: ui.Cmds<Msg>) -> bool {
             s.open(place, true)
         }
         .Brainz { name, why } => { s.brainz = name; s.brainz_why = why; if s.brainz.len() > 0 { s.brainz_text = "" } }
-        .Files { ids } => { s.files = Map.new<str, str>(); for x in ids { s.files.insert(x.name.clone(), x.id.clone()) }; s.save_liked() }
+        .Files { ids } => { s.files = Map.new<str, bool>(); for x in ids { s.files.insert(x.clone(), true) }; s.save_liked() }
         .Saving { left, done, failed } => {
             if s.saving > 0 && left == 0 && done + failed > 1 { s.say(if failed > 0 { "$done downloaded, $failed didn't work" } else { "$done songs downloaded" }, mut c) }
             else if s.saving > 0 && left == 0 && failed > 0 { s.say("The download didn't work", mut c) }

@@ -32,9 +32,8 @@ struct Prefs {
     queue: Vec<Track> = []
     at: u64 = 0
     pos: f64 = 0.0
-    /// Settings that aren't as they come (settings.blood), and which of the Rust app's were read.
+    /// Settings that aren't as they come (settings.blood).
     set: Vec<Link> = []
-    imported: u32 = 0
     /// Each list's sort, by its page.
     sorts: Vec<Link> = []
     side_set: f32 = SIDE_W
@@ -126,8 +125,8 @@ struct State {
     /// What Now playing has beside the cover (aside.blood), "art" for nothing.
     aside: str = "lyrics"
     aside_y: f32 = 0.0
-    /// Downloaded songs, "ours" for the ones this app can remove, and how many are on their way.
-    files: Map<str, str>
+    /// Downloaded songs, and how many are on their way.
+    files: Map<str, bool>
     saving: u32 = 0
     save_dir: str = ""
     /// The account's channels, the one acted as, and who ListenBrainz knows the listener as.
@@ -229,6 +228,7 @@ struct State {
     /// How many drags there were: a new one starts its springs afresh.
     lifts: u64 = 0
     undo: Option<Undo> = .None
+    pinning: Vec<Pinning> = []
     side_y: f32 = 0.0
     side_glide: Glide = Glide {}
     /// The widths the edges were dragged to, and whether one is being dragged.
@@ -391,7 +391,7 @@ enum Msg {
     PlayNext { track: Track }
     AddQueue { track: Track }
     Radio { track: Track }
-    Pin { song: bool, id: str, on: bool }
+    Pin { card: Card, on: bool }
     Copy { text: str }
     ToastOver { n: u64 }
     Country
@@ -433,7 +433,7 @@ fn State.new(p: Prefs) -> State {
         dial_order: p.dial_order.clone(), country: p.country.clone()
         set: settings_from(p.set)
         sorts: p.sorts.clone(), side_set: between(p.side_set, 200.0, 420.0), queue_set: between(p.queue_set, 280.0, 560.0)
-        word_pins: p.word_pins.clone(), shifts: p.shifts.clone(), aside: p.aside.clone(), points: p.points.clone(), listened: p.listened, files: Map.new<str, str>(), talk: Talk { away: Map.new<str, Vec<Remark>>() }
+        word_pins: p.word_pins.clone(), shifts: p.shifts.clone(), aside: p.aside.clone(), points: p.points.clone(), listened: p.listened, files: Map.new<str, bool>(), talk: Talk { away: Map.new<str, Vec<Remark>>() }
     }
 }
 
@@ -444,7 +444,7 @@ fn State.prefs(s: State) -> Prefs {
         queue_open: s.queue_open, rail: s.rail
         dial_order: s.dial_order.clone(), country: s.country.clone()
         queue: s.queue.clone(), at: s.at, pos: s.position()
-        set: settings_kept(s.set), imported: 7
+        set: settings_kept(s.set)
         sorts: s.sorts.clone(), side_set: s.side_set, queue_set: s.queue_set
         word_pins: s.word_pins.clone(), shifts: s.shifts.clone(), aside: s.aside.clone(), points: s.points.clone(), listened: s.listened
     }
@@ -590,42 +590,6 @@ fn State.set_like(mut s: State, t: Track, on: bool) {
         if on { put_at(mut next.tracks, 0, t.clone()) }
         s.put_page("liked", next)
     }
-}
-
-/// The dial shelf of Home, in the user's own order: ids they moved first, then as YouTube has them.
-fn State.dials(s: State) -> Vec<Card> {
-    let out: Vec<Card> = []
-    let .Some(home) = s.pages.get_view("home") else { return out }
-    let all: Vec<Card> = []
-    for sh in home.shelves {
-        if !has_dials(sh) { continue }
-        let had = Set.new<str>()
-        for c in sh.cards { if had.insert(c.id.clone()) { all.push(c.clone()) } }
-        break
-    }
-    for id in s.dial_order { for c in all { if c.id == id { out.push(c.clone()) } } }
-    for c in all { if c.pinned && !s.dial_order.contains(c.id) { out.push(c.clone()) } }
-    for c in all { if !c.pinned && !s.dial_order.contains(c.id) { out.push(c.clone()) } }
-    out
-}
-
-fn has_dials(sh: Shelf) -> bool { for c in sh.cards { if c.dial { return true } }; false }
-
-fn State.is_pinned(s: State, id: str) -> bool {
-    let .Some(home) = s.pages.get_view("home") else { return false }
-    for sh in home.shelves { for c in sh.cards { if c.id == id && c.pinned { return true } } }
-    false
-}
-
-fn State.set_pin(mut s: State, song: bool, id: str, on: bool, mut c: ui.Cmds<Msg>) {
-    if move s.pages.lookup("home") is .Some(next) {
-        for i in 0..next.shelves.len() {
-            for j in 0..next.shelves[i].cards.len() { if next.shelves[i].cards[j].id == id { next.shelves[i].cards[j].pinned = on } }
-        }
-        s.pages.insert("home", next)
-    }
-    s.asks.push(.Dial { song, id: id.clone(), pin: on })
-    s.say(if on { "Pinned to Speed dial" } else { "Unpinned from Speed dial" }, mut c)
 }
 
 fn State.open_card(mut s: State, c: Card) {

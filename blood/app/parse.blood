@@ -490,3 +490,6 @@ fn video_views(v: std.json.Value, mut out: Map<str, str>) {
     if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { video_views(x, mut out) } } }
     else if v.is_object() { if v is .Object { values, .. } { for i in 0..values.len() { video_views(values[i], mut out) } } }
 }
+
+/// Whether YouTube took a feedback token: it answers 200 either way.
+fn processed(v: std.json.Value) -> bool { if at(v, "feedbackResponses/0/isProcessed") is .Some(x) { x.as_bool() ?? false } else { false } }

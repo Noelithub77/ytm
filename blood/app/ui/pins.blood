@@ -1,0 +1,121 @@
+/// Speed dial: the pins, which are the account's own. A pin shows at once, and stays laid over
+/// every Home that comes until YouTube's own has it too.
+namespace ytm
+
+/// A pin (or unpin: `card.pinned`) YouTube's Home doesn't show yet, and whether its tile was
+/// put there for it.
+struct Pinning { card: Card, added: bool = false }
+
+fn song_card(t: Track) -> Card { Card { id: t.id.clone(), title: t.title.clone(), subtitle: t.artist_line(), thumb: t.thumb.clone(), track: t.clone(), dial: true } }
+
+fn has_dials(sh: Shelf) -> bool { for c in sh.cards { if c.dial { return true } }; false }
+
+fn dial_shelf(p: Page) -> Option<u64> { for i in 0..p.shelves.len() { if has_dials(p.shelves[i]) { return .Some(i) } }; .None }
+
+fn pinned_in(p: Page, id: str) -> bool {
+    for sh in p.shelves { for c in sh.cards { if c.id == id && c.pinned { return true } } }
+    false
+}
+
+/// Tiles in the user's own order, `order`, for those they moved. A pin they haven't moved goes
+/// after the other pins, where it's seen; what isn't pinned and wasn't moved goes last.
+fn dial_order(cards: [Card], order: [str]) -> Vec<Card> {
+    let all: Vec<Card> = []
+    let had = Set.new<str>()
+    for c in cards { if had.insert(c.id.clone()) { all.push(c.clone()) } }
+    let out: Vec<Card> = []
+    let placed = Set.new<str>()
+    for id in order { for c in all { if c.id == id && placed.insert(id.clone()) { out.push(c.clone()) } } }
+    let to: u64 = 0
+    for i in 0..out.len() { if out[i].pinned { to = i + 1 } }
+    for c in all { if c.pinned && !placed.contains(c.id) { put_at(mut out, to, c.clone()); to += 1 } }
+    for c in all { if !c.pinned && !placed.contains(c.id) { out.push(c.clone()) } }
+    out
+}
+
+/// Home with `x` pinned or unpinned in it.
+priv fn lay_pin(mut p: Page, x: Card) {
+    for i in 0..p.shelves.len() { for j in 0..p.shelves[i].cards.len() { if p.shelves[i].cards[j].id == x.id { p.shelves[i].cards[j].pinned = x.pinned } } }
+    if !x.pinned { return }
+    if dial_shelf(p) is .Some(i) {
+        for c in p.shelves[i].cards { if c.id == x.id { return } }
+        put_at(mut p.shelves[i].cards, 0, x.clone())
+    } else { put_at(mut p.shelves, 0, Shelf { title: "Listen again", cards: [x.clone()] }) }
+}
+
+fn State.dials(s: State) -> Vec<Card> {
+    let .Some(home) = s.pages.get_view("home") else { return [] }
+    let .Some(i) = dial_shelf(home) else { return [] }
+    dial_order(home.shelves[i].cards, s.dial_order)
+}
+
+fn State.is_pinned(s: State, id: str) -> bool {
+    for x in s.pinning { if x.card.id == id { return x.card.pinned } }
+    if s.pages.get_view("home") is .Some(home) { pinned_in(home, id) } else { false }
+}
+
+fn State.set_pin(mut s: State, card: Card, on: bool, mut c: ui.Cmds<Msg>) {
+    let all = s.dials()
+    let place = all.len()
+    for i in 0..all.len() { if all[i].id == card.id { place = i } }
+    let added = on && place == all.len()
+    for x in s.pinning { if x.card.id == card.id { added = x.added } }
+    // Moved once to somewhere that isn't shown now: it goes in with the other pins.
+    if on && place >= 2 * s.sizes(s.room()).dials { s.dial_order = [id.clone() for id in s.dial_order if id != card.id]; s.save = true }
+    s.pinning = [x.clone() for x in s.pinning if x.card.id != card.id]
+    let x = Card { dial: true, pinned: on, ..card.clone() }
+    if move s.pages.lookup("home") is .Some(next) { lay_pin(mut next, x); s.put_page("home", next) }
+    s.asks.push(.Dial { song: card.kind is .Song, id: card.id.clone(), pin: on })
+    s.pinning.push(Pinning { card: x, added })
+    s.say(if on { "Pinned to Speed dial" } else { "Unpinned from Speed dial" }, mut c)
+}
+
+/// A Home from YouTube or the disk, with the pins it doesn't have yet.
+fn State.with_pins(mut s: State, mut p: Page) {
+    s.pinning = [x.clone() for x in s.pinning if pinned_in(p, x.card.id) != x.card.pinned]
+    for x in s.pinning { lay_pin(mut p, x.card) }
+}
+
+/// YouTube's Speed dial after a change. Only that shelf: the rest of Home may be scrolled.
+fn State.dials_in(mut s: State, move page: Page) -> bool {
+    let .Some(from) = dial_shelf(page) else { return false }
+    s.with_pins(mut page)
+    let .Some(home) = s.pages.lookup("home") else { return false }
+    let .Some(to) = dial_shelf(home) else { return false }
+    if home.shelves[to] == page.shelves[from] { return false }
+    home.shelves[to] = page.shelves[from].clone()
+    s.put_page("home", home)
+    true
+}
+
+/// YouTube didn't take it: back as it was, unless it was changed again since.
+fn State.pin_refused(mut s: State, id: str, on: bool, mut c: ui.Cmds<Msg>) {
+    let was: Option<Pinning> = .None
+    for x in s.pinning { if x.card.id == id && x.card.pinned == on { was = .Some(x.clone()) } }
+    let .Some(x) = was else { return }
+    s.pinning = [y.clone() for y in s.pinning if y.card.id != id]
+    if move s.pages.lookup("home") is .Some(next) {
+        lay_pin(mut next, Card { pinned: !on, ..x.card.clone() })
+        if x.added && on { for i in 0..next.shelves.len() { next.shelves[i].cards = [y.clone() for y in next.shelves[i].cards if y.id != id] } }
+        s.put_page("home", next)
+    }
+    s.say("YouTube Music didn't change Speed dial", mut c)
+}
+
+priv fn tile(id: str, pinned: bool) -> Card { Card { id: id.clone(), pinned, dial: true } }
+
+test "a new pin goes after the other pins, not after every tile that was ever moved" {
+    let cards: Vec<Card> = [tile("new", true), tile("a", true), tile("b", false), tile("c", true), tile("d", false)]
+    let ids = joined([c.id.clone() for c in dial_order(cards, ["c", "a", "d", "b"])])
+    assert ids == "c,a,new,d,b"
+}
+
+test "a pin stays over a Home that doesn't have it yet" {
+    let home = Page { shelves: [Shelf { cards: [Card { id: "a", dial: true }] }] }
+    lay_pin(mut home, Card { id: "x", dial: true, pinned: true })
+    lay_pin(mut home, Card { id: "x", dial: true, pinned: true })
+    assert home.shelves[0].cards.len() == 2
+    assert pinned_in(home, "x") && !pinned_in(home, "a")
+    lay_pin(mut home, Card { id: "x", dial: true, pinned: false })
+    assert !pinned_in(home, "x")
+}

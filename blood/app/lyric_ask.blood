@@ -85,13 +85,11 @@ priv fn Worker.stream_words(mut w: Worker, t: Track, pass: str) needs { Host, st
     w.word("stream", t.id, "${LYRICS_API}v2/lyrics", body, "application/x-www-form-urlencoded")
 }
 
-/// Better Lyrics' pass for a day: ours, or the Rust app's. Without one its own browser check
+/// Better Lyrics' pass for a day: without one its own browser check
 /// starts, which mostly passes by itself, and this song goes without for now.
 priv fn Worker.pass(mut w: Worker) -> str needs { Host, std.sys.Clock } {
     let ours = stored("lyrics pass")
     if pass_left(ours) > 60 { return ours }
-    let theirs = rust_file("lyrics_jwt")
-    if pass_left(theirs) > 60 { return theirs }
     if now_s() < w.check_again { return "" }
     w.check_again = now_s() + 900
     let id = w.next

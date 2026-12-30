@@ -1,12 +1,14 @@
 # Notes for coding agents
 
+**The app is `blood/`.** It is written in Blood, installed as `ytm`, and is the one Noel uses. Requests about "the app" or "ytm" mean it, and new work goes there. The Rust code at the root is the old version it was ported from: kept as a reference, not installed. Change it only when asked to.
+
 ## This fork
 
-This repository is Noel's personal fork, `Noelithub77/ytm`, of [`grapedjuice/ytm-rs`](https://github.com/grapedjuice/ytm-rs). It replaced a Pear Desktop fork (archived at `Noelithub77/pear-desktop`). The upstream notes below still apply to code style and checks; its pull request rules apply only to changes sent upstream.
+This repository began as Noel's personal fork, `Noelithub77/ytm`, of [`grapedjuice/ytm-rs`](https://github.com/grapedjuice/ytm-rs). It replaced a Pear Desktop fork (archived at `Noelithub77/pear-desktop`). The upstream notes below still apply to code style and checks; its pull request rules apply only to changes sent upstream.
 
 **Remotes.** `origin` is the fork. Upstream's remote is named `grapedjuice`, not `upstream`: T3 Code treats a remote called `upstream` as the project's repository and would list upstream's pull requests here.
 
-**Syncing with upstream.** `./ops sync-upstream` fetches `grapedjuice` and merges its `main` (by hand: `git fetch grapedjuice && git merge grapedjuice/main`). Merge, don't rebase: `main` is pushed. Then `./ops check`. The fork's changes are kept small and in few places so merges stay easy:
+**Syncing with upstream.** `./ops sync-upstream` fetches `grapedjuice` and merges its `main` (by hand: `git fetch grapedjuice && git merge grapedjuice/main`). Merge, don't rebase: `main` is pushed. Then `./ops check`. The old Rust version's changes are kept small and in few places so merges stay easy:
 
 | Change | Where |
 | --- | --- |
@@ -24,9 +26,9 @@ The bridge's client is the `noel.shibumi.media` Omarchy shell plugin in `~/dotfi
 
 **Live tests.** The `#[ignore]`d `*_live` tests call YouTube for real. Signed in, they need `YTM_TEST_KEYRING=1` as well as `YTM_DATA_DIR`: tests leave the desktop keyring alone otherwise (`vault.rs`, `use_store`) and run signed out without a word.
 
-**Two apps.** `blood/` is the main app, installed as `ytm`. The Rust app at the root is kept beside it as "ytm Rust" (command `ytm-rust`). Commands, layout, desktop names and what keeps the main one smooth are in [blood/README.md](blood/README.md); what isn't ported is in [plan/blood-port/README.md](plan/blood-port/README.md). Both speak the bridge's line format, so change `src/bridge.rs` and `blood/host/desktop.c` together.
+**The main app.** Its commands, layout, desktop names and what keeps it smooth are in [blood/README.md](blood/README.md); what isn't ported is in [plan/blood-port/README.md](plan/blood-port/README.md). Its side of the bridge is `blood/host/desktop.c`, with the line format in `src/bridge.rs`'s module comment. It needs nothing of the Rust version's to build or run but the fonts and icon in `assets/`.
 
-**Operating it.** `./ops --help` lists the commands. `./ops deploy` builds and installs the main app, `./ops rust` the Rust one (the `local` profile: release with thin LTO, much quicker than upstream's fat LTO). Each keeps the binary before it for `./ops rollback [--rust]`; `--restart` restarts a running app. `./ops rust` removes upstream's `install.txt`, which would otherwise let the app replace itself with an upstream release. The Rust app's id stays `ytm-rs` (window class, MPRIS `org.mpris.MediaPlayer2.ytm_rs`, data folder); Noel's Hyprland bindings use the main app's, `ytm`.
+**Operating it.** `./ops --help` lists the commands. `./ops deploy` builds and installs the app. `./ops rust` would install the old Rust version beside it as "ytm Rust" (the `local` profile: release with thin LTO, much quicker than upstream's fat LTO). Each keeps the binary before it for `./ops rollback [--rust]`; `--restart` restarts a running app. `./ops rust` removes upstream's `install.txt`, which would otherwise let the app replace itself with an upstream release. The Rust app's id stays `ytm-rs` (window class, MPRIS `org.mpris.MediaPlayer2.ytm_rs`, data folder); Noel's Hyprland bindings use the main app's, `ytm`.
 
 ## Upstream's notes
 

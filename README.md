@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **The app in this repository is [`blood/`](blood/README.md)**, YouTube Music written in [Blood](https://github.com/anomalyco/blood) and installed as `ytm`. The rest is ytm-rs, the Rust app it was ported from, kept as a reference. Everything below is about ytm-rs.
+
 <div align="center">
   <img src="assets/icon/icon.png" alt="ytm-rs app icon" width="96">
   <h1>ytm-rs</h1>

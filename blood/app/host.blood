@@ -47,7 +47,6 @@ shareable extern service Host {
     fn start() -> i32 = "ytmh_start"
     fn stop() = "ytmh_stop"
     fn wake_fd() -> i32 = "ytmh_wake_fd"
-    fn rust_file(name: [u8], mut out: [u8]) -> u64 = "ytmh_rust_file"
     fn readable(path: [u8]) -> i32 = "ytmh_readable"
     fn cpu_us() -> u64 = "ytmh_cpu_us"
     fn work() -> u64 = "ytmh_work"

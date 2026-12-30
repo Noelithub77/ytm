@@ -1,6 +1,6 @@
 # ytm
 
-The main app, written in [Blood](https://github.com/anomalyco/blood) with its native `ui` package. The Rust version it was ported from (`../src`) stays installed beside it as "ytm Rust". This one has a sign-in of its own and starts with the Rust app's settings.
+This is the app: YouTube Music for Omarchy, written in [Blood](https://github.com/anomalyco/blood) with its native `ui` package. It was ported from the Rust version in `../src`, which is no longer installed and is kept as a reference. Of that, this builds with only the fonts and icon in `../assets`.
 
 ## Commands
 
@@ -20,7 +20,7 @@ The main app, written in [Blood](https://github.com/anomalyco/blood) with its na
 | Folder | Holds |
 | --- | --- |
 | `app/ui/` | State, updates, pages, the window around them, scrolling (`glide.blood`) and the frame loop (`main.blood`) |
-| `app/` | YouTube's requests and answers (`worker`, `session`, `parse`), lyrics and their sources (`lyrics`, `lyric_ask`), downloads (`files`), videos and moving covers (`film`), links, channels and ListenBrainz (`reach`), and the Rust app's settings (`import`) |
+| `app/` | YouTube's requests and answers (`worker`, `session`, `parse`), lyrics and their sources (`lyrics`, `lyric_ask`), downloads (`files`), videos and moving covers (`film`), and links, channels and ListenBrainz (`reach`) |
 | `host/` | The C side, `libytmhost.so`: libcurl, libmpv, libsecret, SQLite, D-Bus, the now-playing socket, Discord, notifications, the tray, downloads, video, pictures and the moving background. Rebuilt only when a file here changes |
 | `cc` | The compiler Blood calls: clang with the system libraries added |
 
@@ -35,13 +35,13 @@ The main app, written in [Blood](https://github.com/anomalyco/blood) with its na
 
 Only one copy runs per desktop: it holds a lock on `$XDG_RUNTIME_DIR/ytm.lock` (`host/single.c`). A second launch has the first show its window, or open the address it was given, and exits. Test runs (`YTM_NO_DESKTOP`) don't take part.
 
-The toolkit makes the class from the window's first title, so `TITLE` in `main.blood` is what sets it. The Rust app keeps `ytm-rs`, `ytm_rs` and `ytm-rs.sock`, so both can run at once.
+The toolkit makes the class from the window's first title, so `TITLE` in `main.blood` is what sets it. The Rust version uses `ytm-rs`, `ytm_rs` and `ytm-rs.sock`, so the two never clash.
 
 ## Sound
 
 mpv decodes and plays; everything between (the song's level, equalizer, crossfeed, balance, reverb, crossfade ramps, limiter, what the visualizer hears) is one filter in `host/dsp.c`. mpv loads `libytmhost.so` itself as a LADSPA plugin, so both are the same copy in memory and a setting is a number written there. There are two mpv players, for crossfades; a gapless next song is queued in the one playing.
 
-Settings are one table in `app/ui/settings.blood`, with the Rust app's own keys and values. A new row there is enough for the page, its search, saving and the import.
+Settings are one table in `app/ui/settings.blood`, with the Rust app's own keys and values. A new row there is enough for the page, its search and saving.
 
 ## Recognizing songs
 
@@ -53,7 +53,7 @@ Settings are one table in `app/ui/settings.blood`, with the Rust app's own keys 
 
 ## The Better Lyrics pass
 
-Better Lyrics wants a browser check once a day. `host/check.c` has the installed Rust app do it (`ytm-rs --turnstile`), so that source needs it installed. `YTM_CHECK=0` turns it off.
+Better Lyrics wants a browser check once a day. `ytm-login --check PROFILE` (`host/login/`) opens its page unseen, and shows it only when Cloudflare wants a person. `YTM_CHECK=0` turns it off.
 
 ## Keeping it smooth
 

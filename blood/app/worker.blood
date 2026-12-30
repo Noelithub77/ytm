@@ -75,6 +75,9 @@ pub struct Skip { from: f64 = 0.0, to: f64 = 0.0, of: f64 = 0.0 }
 pub enum News {
     Page { key: str, page: Page, live: bool }
     More { key: str, page: Page }
+    /// Home again, for its Speed dial.
+    Dials { page: Page }
+    PinRefused { id: str, on: bool }
     Queue { id: str, tracks: Vec<Track>, smart: bool }
     Stream { generation: u64, stream: Stream }
     Lyrics { id: str, sources: Vec<Lyrics> }
@@ -90,8 +93,8 @@ pub enum News {
     Channels { all: Vec<Link>, on: str }
     Switched { page: str }
     Brainz { name: str, why: str }
-    /// Every downloaded song's id, "ours" for this app's own, and how downloading goes.
-    Files { ids: Vec<Link> }
+    /// Every downloaded song's id, and how downloading goes.
+    Files { ids: Vec<str> }
     Saving { left: u32, done: u32, failed: u32 }
     Remarks { id: str, token: str, page: Remarks, ok: bool, off: bool }
     RemarkSent { id: str, what: str, page: Remarks, ok: bool }
@@ -114,6 +117,8 @@ enum Want {
     /// Liked songs and other long lists: the pages so far.
     Rest { key: str, page: Page }
     More { key: str }
+    Pinned { id: str, on: bool }
+    Dials
     Radio { id: str, smart: bool }
     Stream { id: str, generation: u64 }
     Words { what: str, id: str }
@@ -410,7 +415,7 @@ fn Worker.ask(mut w: Worker, move a: Ask, news: std.sync.Channel<News>) needs { 
         .Forget { token } => { if !w.read_only { w.call("feedback", "\"feedbackTokens\":[${q(token)}]", true, .Done { what: "removal of the search" }) } }
         .Dial { song, id, pin } => {
             if w.read_only { return }
-            w.call("feedback", "\"feedbackTokens\":[${q(dial_token(song, id, pin))}]", true, .Done { what: "Speed dial" })
+            w.call("feedback", "\"feedbackTokens\":[${q(dial_token(song, id, pin))}]", true, .Pinned { id, on: pin })
         }
         .Lyrics { track } => w.words(track, news)
         .Mean { all } => w.mean(all, news)
@@ -675,6 +680,16 @@ fn Worker.reply(mut w: Worker, ev: HostEvent, body: str, cookies: str, news: std
         .Done { what } => {
             if what == "played" { if ok { tell(news, .Played) } }
             else if !ok { tell(news, .Failed { key: "", why: "YouTube Music didn't take the $what. ${failure(ev.status)}" }) }
+        }
+        .Pinned { id, on } => {
+            if ok && processed(v) { w.call("browse", "\"browseId\":\"FEmusic_home\"", true, .Dials) }
+            else { tell(news, .PinRefused { id, on }) }
+        }
+        .Dials => {
+            if !ok || logged_out(v) { return }
+            let page = parse_home(v)
+            keep("home", page)
+            tell(news, .Dials { page })
         }
         .Suggest { text } => { if ok { tell(news, .Suggest { text, words: suggested_words(v), hits: suggested_hits(v) }) } }
         .Edit { list, what, again } => {
